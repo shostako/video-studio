@@ -16,10 +16,11 @@ def load(tmp_path, text):
     return tm.load_terms(p)
 
 
-def test_shipped_dictionary_is_valid_and_empty():
-    # 中身は人が足す。リポに入っている辞書は形が正しく、空で始まる
+def test_shipped_dictionary_is_valid():
+    # 中身は人が足す。リポに入っている辞書は形が正しく、語が重ならない
     assert tm.DEFAULT_PATH.is_file()
-    assert tm.load_terms() == []
+    words = [t.word for t in tm.load_terms()]
+    assert len(words) == len(set(words))
 
 
 @pytest.mark.parametrize("text", ["", "terms:\n", "terms: []\n", "# コメントだけ\n"])
@@ -122,7 +123,7 @@ def test_error_names_the_entry(tmp_path):
 
 def test_cli_ok_and_ng(tmp_path):
     ok = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True)
-    assert ok.returncode == 0 and "ok   0 語" in ok.stdout
+    assert ok.returncode == 0 and f"ok   {len(tm.load_terms())} 語" in ok.stdout
     p = tmp_path / "t.yaml"
     p.write_text("terms:\n  - {word: 板, reading: いた, accent: HL}\n", encoding="utf-8")
     ok = subprocess.run([sys.executable, str(SCRIPT), str(p)], capture_output=True, text=True)
