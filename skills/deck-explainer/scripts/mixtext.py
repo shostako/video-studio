@@ -52,17 +52,17 @@ def _tighten_superscripts():
     mathtext は斜体の字のあとの上付きに 2×delta×(x の高さ) + delta_slanted×(字の高さ − 2/3 x の高さ) を空ける。
     r や x のような背の低い字では delta の分がほとんどなので、delta を詰める。delta は積分記号（∫）の上下の添え字の
     位置にも使われるので、積分のときだけ元の値を返す（積分の見た目は変えない）。
-    matplotlib の内側（_mathtext）に手を入れるので、形が変わっていたら何もしない（テストが知らせる）"""
+    matplotlib の内側（_mathtext）に手を入れるので、形が変わっていたら何もしない（テストが知らせる）。3.8〜3.11 で確かめた"""
     try:
         import matplotlib._mathtext as _M
         base = _M.ComputerModernFontConstants
-        if getattr(_M.BakomaFonts.get_font_constants, "_deck_tight", False):
+        if getattr(_M, "_deck_tight", False):
             return True
         state = {"drop": False}
-        orig = _M.Parser.is_dropsub
+        orig_drop = _M.Parser.is_dropsub
 
         def is_dropsub(self, nucleus):
-            state["drop"] = orig(self, nucleus)        # 上付き・下付きを置く処理は、値を読む前に必ずこれを呼ぶ
+            state["drop"] = orig_drop(self, nucleus)   # 上付き・下付きを置く処理は、値を読む前に必ずこれを呼ぶ
             return state["drop"]
 
         class _Tight:
@@ -75,13 +75,21 @@ def _tighten_superscripts():
                 return getattr(base, name)
 
         tight = _Tight()
+        # 値の読み方は matplotlib の版で違う。3.11 以降は字形の組の get_font_constants、それより前は _get_font_constant_set
+        if hasattr(_M.BakomaFonts, "get_font_constants"):
+            _M.BakomaFonts.get_font_constants = lambda self: tight
+        elif hasattr(_M, "_get_font_constant_set"):
+            orig_get = _M._get_font_constant_set
 
-        def get_font_constants(self):
-            return tight
+            def _get_font_constant_set(st):
+                got = orig_get(st)
+                return tight if got is base else got
 
-        get_font_constants._deck_tight = True
+            _M._get_font_constant_set = _get_font_constant_set
+        else:
+            return False
         _M.Parser.is_dropsub = is_dropsub
-        _M.BakomaFonts.get_font_constants = get_font_constants
+        _M._deck_tight = True
         return True
     except Exception:
         return False
