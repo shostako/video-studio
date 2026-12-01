@@ -10,4 +10,8 @@
 #     accent: LHHHHL          # 1モーラ1文字の高低の列（references/accent.md）。type: 5 のように型の数字でもよい
 #     note: Veo が「かせんりょく」と読んだ（任意のメモ）
 
-terms: []
+terms:
+  - word: AI
+    reading: エーアイ
+    accent: LHHL
+    note: 2026-11-30 解説動画の声が頭高（高低低低）で読んだ。正しくは低高高低
