@@ -709,9 +709,12 @@ def _surface(T, S, nz_u, a_lab):
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         from matplotlib import font_manager as fm
-        for f in ("BIZ-UDGothicR.ttc", "BIZ-UDGothicB.ttc"):
-            fm.fontManager.addfont(os.path.expanduser(f"~/.local/share/fonts/{f}"))
-        plt.rcParams["font.family"] = "BIZ UDPGothic"
+        fams = ["BIZ UDPGothic"]                      # 字形は mixtext が見つけた物を使う（apt の字形や DECK_FONT_R/B でも動く）
+        for f in (MX.FR, MX.FB):
+            if f and os.path.exists(f):
+                fm.fontManager.addfont(f)
+                fams.append(fm.FontProperties(fname=f).get_name())
+        plt.rcParams["font.family"] = fams
         _mpl["plt"] = plt
     plt = _mpl["plt"]
     C = lambda rgb, a=1.0: tuple(c / 255 for c in rgb) + (a,)
