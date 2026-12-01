@@ -30,13 +30,34 @@ def reference_text(text, say, terms=()):
     return SL._revert_opens(s, opens)[0] if opens else s
 
 
+def _term_runs(nodes, want):
+    """辞書の語に当たる見本の語の並び [(始め, 終わり, 辞書の語)]。1 つの語だけでなく、続いた語の連なりが辞書の語と同じ所も取る
+    （リーマン予想 → リーマン・予想）。長い方を先に取り、取った所は重ねない（リーマン予想 の中の リーマン は取らない）。"""
+    out, k = [], 0
+    while k < len(nodes):
+        hit = None
+        if nodes[k]["start"] is not None:
+            s_, j = "", k
+            while j < len(nodes) and nodes[j]["start"] is not None and (j == k or nodes[j]["start"] == nodes[j - 1]["end"]):
+                s_ += nodes[j]["string"]
+                if s_ in want: hit = (j, s_)
+                if not any(w.startswith(s_) for w in want): break
+                j += 1
+        if hit:
+            j, w = hit
+            out.append((nodes[k]["start"], nodes[j]["end"], w)); k = j + 1
+        else:
+            k += 1
+    return out
+
+
 def apply_terms(an, ref, terms, spans=False):
-    """用語辞書の語は、辞書の読みを基準にする。見本の語（node）がまるごと辞書の語と同じ所だけを仮名に置き換えた文を返す
-    （「行」を登録しても「行く」の 行 は置き換えない）。置き換えが無ければ None。
+    """用語辞書の語は、辞書の読みを基準にする。見本の語（node）か、続いた語の連なりがまるごと辞書の語と同じ所だけを仮名に置き換えた文を返す
+    （「行」を登録しても「行く」の 行 は置き換えない。「リーマン予想」は リーマン・予想 の 2 語にまたがっても置き換える）。置き換えが無ければ None。
     spans=True なら (文, [(置き換えた文の中の始め, 終わり, 辞書の語), ...]) を返す（高さの検査が、仮名にした所を辞書の語として扱うため）。"""
     if not terms: return (None, []) if spans else None
     want = {t.word: t.reading for t in terms}
-    reps = [(n["start"], n["end"], n["string"]) for n in an["nodes"] if n["string"] in want and n["start"] is not None]
+    reps = _term_runs(an["nodes"], want)
     if not reps: return (None, []) if spans else None
     out, pos, k, where = [], 0, 0, []
     for a, b, w in reps:
