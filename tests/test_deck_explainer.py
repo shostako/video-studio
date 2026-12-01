@@ -252,3 +252,13 @@ def test_math_box_tidies_run_boundaries(tmp_path):
     finally:
         K.mixtext.box = orig
     assert [t for t, _ in seen[0][0]] == ["2", "人で $x$", "の"]
+
+
+@needs_font
+def test_math_box_honors_newlines(tmp_path):
+    """数式を含む文字の改行は、その場で行を改める（同じ行に重ねない・Pillow に改行を渡さない）"""
+    one = mixtext.box([r"一行目 $x$"], 800, 24, (0, 0, 0), scale=1.0)
+    two = mixtext.box(["一行目\n" + r"二行目 $x$"], 800, 24, (0, 0, 0), scale=1.0)
+    assert two.size[1] > one.size[1] * 1.6
+    import deckkit as K
+    _deck(tmp_path, lambda K, s: K.text(s, 0, 0, K.Inches(8), K.Inches(2), "first\n" + r"second $x$"))

@@ -159,8 +159,11 @@ def _tokens(runs):
             if k == "m":
                 toks.append(("m", p, o))
                 continue
-            for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9.,'’\-/%]*|\s+|.", p):
-                toks.append(("t", w, o))
+            for j, piece in enumerate(p.split("\n")):
+                if j:
+                    toks.append(("br", "\n", o))            # 改行は、その場で行を改める
+                for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9.,'’\-/%]*|[^\S\n]+|.", piece):
+                    toks.append(("t", w, o))
     return toks
 
 
@@ -203,6 +206,9 @@ def box(paras, width_px, size, color, bold=False, spacing=1.15, align="l", scale
             cur, cx, first = [], ind, False
 
         for k, w, o in toks:
+            if k == "br":
+                flush()
+                continue
             sz = o.get("size", size) * scale
             b = o.get("bold", bold)
             col = o.get("color", color)
