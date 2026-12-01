@@ -7,3 +7,5 @@ pyyaml
 pykakasi
 imageio-ffmpeg
 pyopenjtalk-plus
+python-pptx
+matplotlib
