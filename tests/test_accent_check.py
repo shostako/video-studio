@@ -180,3 +180,15 @@ def test_watch_marks_words_in_the_range(monkeypatch):
     monkeypatch.setattr(AC.R, "check_line", lambda *a, **k: [])
     rs = sorted((r for r in AC.check_line("猫と猫が", "猫と猫が", heard, None, (), f0=(t, st), watch=[(2, 3)]) if r["word"].startswith("猫")), key=lambda r: r["t"])
     assert len(rs) == 2 and [r["watched"] for r in rs] == [False, True] and not any(r["opened"] for r in rs)
+
+
+@ojt_needed
+def test_compound_term_spans_several_nodes():
+    """2 語にまたがる辞書の語（リーマン予想 = リーマン・予想）も辞書の語として扱い、中の短い語（リーマン）より先に取る。"""
+    from collections import namedtuple
+    import ojt
+    T = namedtuple("T", "word reading accent type")
+    terms = [T("リーマン", "リーマン", "HLLL", 1), T("リーマン予想", "リーマンヨソー", "LHHHHLL", 5)]
+    ref2, done = AC.R.apply_terms(ojt.analyze("リーマン予想は、リーマンの予想だ"), "リーマン予想は、リーマンの予想だ", terms, spans=True)
+    assert [w for _, _, w in done] == ["リーマン予想", "リーマン"]
+    assert ref2.startswith("リーマンヨソーは、リーマンの")
