@@ -39,6 +39,7 @@ LibreOffice（`soffice`）、`pdftoppm`（poppler-utils）、BIZ UDゴシック�
 5. **動きを書く**: `scenes.py`（references/scenes.md、見本 `assets/example/scenes.py`）。
    - `$PY $D/deckvid.py <作業フォルダ> pages/ scenes.py x --times` で場面の時刻を見る。
    - `--check-covers` で、覆いの縁が線や帯を切っていないかを見る（疑いがあれば終了コード 3）。
+   - 項目を順に読み上げる行は、図の項目を `S.word(行, "語")` でその語の時刻に出し、`--check-words` で語が聞き取りに見つかるかを見る。図の並びは読み上げの順（意味のある順）にそろえる。声を作り直したら `words.py` で語の時刻も作り直す。
    - `--still 秒 出力.png ...` で、現す前後・図の動きの途中のコマを Read して確かめる。
 6. **書き出す**: `$PY $D/deckvid.py <作業フォルダ> pages/ scenes.py 出力.mp4`。声の確認が済むまで止まる（終了コード 7）。確認の前に通しで見せるなら `--draft`（下書き）。
 7. **マスコットを付ける（任意）**: 主動画を `--margin 496`（左に余白、ページを縮めて右へ）で書き出し、video-mascot のワイプの型で重ねる（`vm render <作業フォルダ> --mode alpha --no-events --crop face --out out/mascot_face.webm` → `vm layout 主動画.mp4 <作業フォルダ> --style wipe --mascot out/mascot_face.webm --out 出力.mp4 --full [--chapters 章.json]`）。
@@ -51,6 +52,8 @@ LibreOffice（`soffice`）、`pdftoppm`（poppler-utils）、BIZ UDゴシック�
 - `grid.png` で全ページ。数式の行は `--still` の原寸で、根号の横棒・分数の線・上付きの位置。
 - 数字の左右に余白が無い（「2 人」になっていない）。表の中、図の中、場面の絵の中も。
 - `--check-covers` が疑い 0。現す前のコマで、見出し・罫・帯が欠けていない。
+- `--check-words` が 0 件。列挙を読む場面で、図の項目が読まれる順に、読まれる時刻に出ている。
+- 図は、立体にする意味（奥行きが情報を持つ）が無ければ平面で大きく描く。字だけのページを残さない。図の中身（段の名前・数字・局面）は出典か実物に合わせる。
 - 最後のコマ（出典）が `END` 秒残り、声が切れていない（`ffprobe` で長さ）。
 - 私は音を聞けない。声と動画の通しは、ユーザーに見て聞いてもらう。
 

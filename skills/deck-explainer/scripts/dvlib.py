@@ -25,6 +25,7 @@ class _Ctx:
     slides = []         # 行ごとの場面の名前（slides.json、文字列）
     pages = None        # 資料のページごとの場面の名前（pages.json）。無ければ名前＝ページの番号
     pages_dir = None
+    work = None         # 作業フォルダ（voice/master.words.json を読むため）
     PRE = 1.2           # 声の前に表紙だけを見せる秒
 
 
@@ -98,6 +99,77 @@ class Scene:
 
     def dur(self, k):
         return CTX.lines[self.i0 + min(max(self._k(k), 1), self.n) - 1]["dur"]
+
+    def word(self, k, key, default=None):
+        """k 行目で、語 key が読まれ始める時刻。聞き取りに無ければ default（省くと k 行目の始まり）を返し、MISSING に控える。
+        列挙を読み上げる所（「A、B、C」）で、図の項目をその語に合わせて出すために使う"""
+        k = self._k(k)
+        i = self.i0 + k - 1
+        t = word_time(i, key) if 1 <= k <= self.n else None
+        if t is None:
+            if 1 <= k <= self.n and (self.key, k, key, i) not in MISSING:
+                MISSING.append((self.key, k, key, i))       # i（全体の行の番号）で、戻ってきた場面の別の区間と区別する
+            return self.ls(k) if default is None else default
+        return t
+
+
+# ---------------------------------------------------------------- 語の時刻（voice/master.words.json）
+class StaleWords(RuntimeError):
+    """語の時刻の記録が、声（master.wav）より古い"""
+
+
+_words = {}
+MISSING = []            # 聞き取りに見つからなかった語 [(場面, 場面の中の行, 語, 全体の行の番号)]。deckvid.py --check-words が出す
+
+
+def words_path():
+    return os.path.join(CTX.work, "voice", "master.words.json") if CTX.work else None
+
+
+def words_problem():
+    """語の時刻の記録が使えない理由。使えるなら None"""
+    p = words_path()
+    if not p or not os.path.exists(p):
+        return "語の時刻の記録が無い（voice/master.words.json）。video-mascot の words.py <master.wav> <master.words.json> で作る"
+    m = os.path.join(CTX.work, "voice", "master.wav")
+    if os.path.exists(m) and os.path.getmtime(p) + 1 < os.path.getmtime(m):
+        return ("語の時刻の記録（master.words.json）が声（master.wav）より古い。声を作り直したら "
+                "video-mascot の words.py <master.wav> <master.words.json> で作り直す（古いままだと図が声とずれる）")
+    return None
+
+
+def word_time(i, key):
+    """行 i（全体の 0 始まり）で、語 key が読まれ始める動画の時刻。聞き取りに無ければ None。
+    記録が無い・声より古いときは StaleWords（ずれた動画を黙って作らない）"""
+    k = (CTX.work, i, key)
+    if k not in _words:
+        chars = [(ch, ws + (we - ws) * j / len(w)) for w, ws, we in _line_words(i) for j, ch in enumerate(w)]
+        j = "".join(c for c, _ in chars).find(key) if key else -1
+        _words[k] = chars[j][1] + CTX.PRE if 0 <= j < len(chars) else None
+    return _words[k]
+
+
+def _all_words():
+    ck = (CTX.work, "words")
+    if ck not in _words:
+        why = words_problem()
+        if why:
+            raise StaleWords(why)
+        import json
+        _words[ck] = json.load(open(words_path(), encoding="utf-8"))
+    return _words[ck]
+
+
+def _line_words(i):
+    """行 i の時間の中で聞き取られた語 [(語, 始め, 終わり)]。聞き取りがその行を落としていれば空"""
+    a = CTX.lines[i]["start"] - 0.05
+    b = a + CTX.lines[i]["dur"] + 0.3
+    return [(w, ws, we) for w, ws, we in _all_words() if a <= ws < b and w]
+
+
+def heard(i):
+    """行 i の聞き取りの文字（語が見つからないときに、何と聞き取られたかを見る）。行ごと落ちていれば空の文字列"""
+    return "".join(w for w, _, _ in _line_words(i))
 
 
 # ---------------------------------------------------------------- 絵
@@ -183,5 +255,5 @@ def edge_problems(arr, box, dark=500, run=6):
     return out
 
 
-__all__ = ["W", "H", "PX", "BG", "CTX", "MX", "font", "ls", "le", "Scene", "page", "page_no", "R", "ease", "eout",
+__all__ = ["W", "H", "PX", "BG", "CTX", "MX", "font", "ls", "le", "Scene", "word_time", "MISSING", "page", "page_no", "R", "ease", "eout",
            "cover", "blank_cells", "edge_problems", "np", "Image", "ImageDraw"]
