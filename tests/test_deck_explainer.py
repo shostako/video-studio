@@ -347,17 +347,30 @@ def test_find_font_looks_into_subfolders(tmp_path, monkeypatch):
     assert got == str(d / "BIZUDPGothic-Regular.ttf")
 
 
-def test_superscript_after_slanted_is_tightened():
-    """斜体の字のあとの上付きの手前を詰める（既定のままだと r と 2 の間が空く）"""
+def _ink_gap(tex, size=100):
+    """数式の絵で、最後の字の手前の空き（画素）"""
+    mixtext._mc.clear(); mixtext._parser._parse_cached.cache_clear()
+    a = np.asarray(mixtext.math(tex, size, (0, 0, 0))[0])[..., 3] > 60
+    xs = np.nonzero(a.any(0))[0]
+    gaps = [xs[i + 1] - xs[i] - 1 for i in range(len(xs) - 1) if xs[i + 1] - xs[i] > 1]
+    return gaps[-1] if gaps else 0
+
+
+def test_superscript_is_tightened_but_integral_is_untouched():
+    """r² の r と 2 の間を詰める（既定の 6 割以下）。積分記号の添え字は既定のまま"""
     M = pytest.importorskip("matplotlib._mathtext")
-    assert M.ComputerModernFontConstants.delta_slanted == mixtext.SUP_KERN
-    mixtext._mc.clear(); mixtext._parser._parse_cached.cache_clear()
-    w_tight = mixtext.math("r^2", 80, (0, 0, 0))[0].size[0]
-    M.ComputerModernFontConstants.delta_slanted = 0.3
-    mixtext._mc.clear(); mixtext._parser._parse_cached.cache_clear()
+    assert mixtext.TIGHT is True
+    tight = {t: _ink_gap(t) for t in ("r^2", "x^2")}
+    tight_int = np.asarray(mixtext.math(r"\int_0^1", 100, (0, 0, 0))[0]).copy()
+    saved = mixtext.SUP_DELTA, mixtext.SUP_SLANT
+    mixtext.SUP_DELTA, mixtext.SUP_SLANT = M.ComputerModernFontConstants.delta, M.ComputerModernFontConstants.delta_slanted
     try:
-        w_wide = mixtext.math("r^2", 80, (0, 0, 0))[0].size[0]
-    finally:
-        M.ComputerModernFontConstants.delta_slanted = mixtext.SUP_KERN
+        default = {t: _ink_gap(t) for t in ("r^2", "x^2")}
         mixtext._mc.clear(); mixtext._parser._parse_cached.cache_clear()
-    assert w_tight < w_wide
+        default_int = np.asarray(mixtext.math(r"\int_0^1", 100, (0, 0, 0))[0]).copy()
+    finally:
+        mixtext.SUP_DELTA, mixtext.SUP_SLANT = saved
+        mixtext._mc.clear(); mixtext._parser._parse_cached.cache_clear()
+    assert tight["r^2"] <= default["r^2"] * 0.6 and tight["x^2"] < default["x^2"]
+    assert tight["r^2"] >= 4                                   # 詰めすぎて字が付かない
+    assert tight_int.shape == default_int.shape and (tight_int == default_int).all()

@@ -42,19 +42,52 @@ FR = _find_font("DECK_FONT_R", ("BIZ-UDGothicR.ttc", "BIZUDPGothic-Regular.ttf")
 FB = _find_font("DECK_FONT_B", ("BIZ-UDGothicB.ttc", "BIZUDPGothic-Bold.ttf")) or FR
 FONT_INDEX = int(os.environ.get("DECK_FONT_INDEX", "1"))   # BIZ-UDGothic*.ttc の 1 番目が BIZ UDPゴシック（字幅が文字ごと）
 MATH_SCALE = 1.12        # 数式の字は、同じ大きさの日本語よりやや小さく見えるので少し大きく
-SUP_KERN = 0.15          # 斜体の字（r、x、f）のあとの上付きの手前の空き。mathtext の既定 0.3 は、大きい字で r と 2 の間が空いて見える
+SUP_DELTA = 0.04         # 上付き・下付きの手前の空き（x の高さに対する割合）。mathtext の既定は 0.133 で、r² の r と 2 の間が空いて見える
+SUP_SLANT = 0.2          # 背の高い斜体の字（f、T）のあとの上付きに足す空き。既定は 0.3
 
 
 def _tighten_superscripts():
-    """mathtext の Computer Modern の決まり（上付きの手前の空き）を詰める。matplotlib の内側の値なので、無ければ何もしない"""
+    """mathtext（Computer Modern）の上付き・下付きの手前の空きを、LaTeX の見た目に近づける。
+
+    mathtext は斜体の字のあとの上付きに 2×delta×(x の高さ) + delta_slanted×(字の高さ − 2/3 x の高さ) を空ける。
+    r や x のような背の低い字では delta の分がほとんどなので、delta を詰める。delta は積分記号（∫）の上下の添え字の
+    位置にも使われるので、積分のときだけ元の値を返す（積分の見た目は変えない）。
+    matplotlib の内側（_mathtext）に手を入れるので、形が変わっていたら何もしない（テストが知らせる）"""
     try:
         import matplotlib._mathtext as _M
-        _M.ComputerModernFontConstants.delta_slanted = SUP_KERN
+        base = _M.ComputerModernFontConstants
+        if getattr(_M.BakomaFonts.get_font_constants, "_deck_tight", False):
+            return True
+        state = {"drop": False}
+        orig = _M.Parser.is_dropsub
+
+        def is_dropsub(self, nucleus):
+            state["drop"] = orig(self, nucleus)        # 上付き・下付きを置く処理は、値を読む前に必ずこれを呼ぶ
+            return state["drop"]
+
+        class _Tight:
+            def __getattr__(self, name):
+                if not state["drop"]:
+                    if name == "delta":
+                        return SUP_DELTA
+                    if name == "delta_slanted":
+                        return SUP_SLANT
+                return getattr(base, name)
+
+        tight = _Tight()
+
+        def get_font_constants(self):
+            return tight
+
+        get_font_constants._deck_tight = True
+        _M.Parser.is_dropsub = is_dropsub
+        _M.BakomaFonts.get_font_constants = get_font_constants
+        return True
     except Exception:
-        pass
+        return False
 
 
-_tighten_superscripts()
+TIGHT = _tighten_superscripts()
 _CJK = "[　-〿぀-ヿ㐀-鿿＀-￯]"
 _fc, _mc = {}, {}
 _parser = MathTextParser("agg")
