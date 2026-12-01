@@ -30,7 +30,7 @@ def _find_font(env, names):
         for n in names:
             if os.path.exists(os.path.join(d, n)):
                 return os.path.join(d, n)
-        if d.startswith("/usr"):
+        if not d.startswith("/mnt/") and not d.startswith("C:"):      # 字形の置き場はサブフォルダも見る（fc-list と同じ。Windows の置き場は直下だけ）
             for root, _, files in os.walk(d):
                 for n in names:
                     if n in files:
@@ -42,6 +42,19 @@ FR = _find_font("DECK_FONT_R", ("BIZ-UDGothicR.ttc", "BIZUDPGothic-Regular.ttf")
 FB = _find_font("DECK_FONT_B", ("BIZ-UDGothicB.ttc", "BIZUDPGothic-Bold.ttf")) or FR
 FONT_INDEX = int(os.environ.get("DECK_FONT_INDEX", "1"))   # BIZ-UDGothic*.ttc の 1 番目が BIZ UDPゴシック（字幅が文字ごと）
 MATH_SCALE = 1.12        # 数式の字は、同じ大きさの日本語よりやや小さく見えるので少し大きく
+SUP_KERN = 0.15          # 斜体の字（r、x、f）のあとの上付きの手前の空き。mathtext の既定 0.3 は、大きい字で r と 2 の間が空いて見える
+
+
+def _tighten_superscripts():
+    """mathtext の Computer Modern の決まり（上付きの手前の空き）を詰める。matplotlib の内側の値なので、無ければ何もしない"""
+    try:
+        import matplotlib._mathtext as _M
+        _M.ComputerModernFontConstants.delta_slanted = SUP_KERN
+    except Exception:
+        pass
+
+
+_tighten_superscripts()
 _CJK = "[　-〿぀-ヿ㐀-鿿＀-￯]"
 _fc, _mc = {}, {}
 _parser = MathTextParser("agg")
