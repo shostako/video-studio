@@ -20,6 +20,7 @@ Claude Code で解説動画を作るスキル集。画面の操作を説明す�
 
 | スキル | 役目 |
 |---|---|
+| `skills/deck-explainer` | スライド資料（pptx）を組み、ページを読み上げに合わせて並べ・現し・動かす解説動画にする。数字と日本語の間の空白・和欧文の自動の隙間・数式の組み方を部品と検査で守る |
 | `skills/screen-explainer` | Excel や Web アプリの画面を撮り、寄り・カーソル・強調・字幕を重ねた解説の画面を組む |
 | `skills/video-mascot` | マスコットの声・口パク・身振りを書き出し、解説の画面に置く。3 つの型を 1 本に通す入口（`vm explain`） |
 | `skills/video-scene` | 短い場面の動画（Veo・MiniMax H3・パラパラ）と、字幕・吹き出しなどの重ね |
@@ -139,7 +140,7 @@ Claude Code が読むのは `~/.claude/skills/<名前>/`。そこにはこのリ
 
 - `~/ClaudeCode/video-studio` は **常に main をチェックアウトしておく**。symlink はチェックアウト中の中身を指すので、ここでブランチを切ると動いているスキルもそのブランチに変わる。
 - 機能の作業は worktree で行う（例: `git worktree add ../.wt-video-studio-<名前> -b <ブランチ>`）。
-- `~/.claude/.gitignore` には `skills/video-scene`・`skills/video-mascot`・`skills/screen-explainer` を **末尾の `/` 無しで**書く。`/` 付きのパターンはディレクトリにしか効かず、symlink に置き換えると外れて、git-sync がリンクを自動でコミットしてしまう。
+- `~/.claude/.gitignore` には `skills/video-scene`・`skills/video-mascot`・`skills/screen-explainer`・`skills/deck-explainer` を **末尾の `/` 無しで**書く。`/` 付きのパターンはディレクトリにしか効かず、symlink に置き換えると外れて、git-sync がリンクを自動でコミットしてしまう。
 
 ### リンクを張る・確かめる
 

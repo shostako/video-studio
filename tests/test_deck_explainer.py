@@ -1,0 +1,228 @@
+"""deck-explainer: 組版の決まり（数字と日本語の間の空白・制御文字・数式）と、動画の組み立て（場面の時刻・覆い）。"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("PIL")
+pytest.importorskip("matplotlib")
+pptx = pytest.importorskip("pptx")
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = ROOT / "skills/deck-explainer/scripts"
+sys.path.insert(0, str(SCRIPTS))
+import mixtext  # noqa: E402
+
+needs_font = pytest.mark.skipif(mixtext.FR is None, reason="BIZ UDゴシックが無い")
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _restore_imagedraw():
+    """dvlib は読み込むと PIL の ImageDraw.text を差し替える。ほかのテストの絵に響かないよう、終わったら戻す"""
+    from PIL import ImageDraw
+    saved = ImageDraw.ImageDraw.text, ImageDraw.ImageDraw.textlength
+    yield
+    ImageDraw.ImageDraw.text, ImageDraw.ImageDraw.textlength = saved
+
+
+@pytest.mark.parametrize("src,want", [
+    ("8 月", "8月"), ("約 60 体", "約60体"), ("第 2 幕", "第2幕"), ("100 %", "100 %"), ("50% の", "50%の"),
+    ("長さ $X$ の列", "長さ$X$の列"), ("Claude の", "Claude の"), ("1,482 個", "1,482個"), ("v2 で", "v2で"),
+])
+def test_tidy(src, want):
+    assert mixtext.tidy(src) == want
+
+
+@pytest.mark.parametrize("s", ["$3\times 10$", "$\frac{1}{2}$", "$\beta$", "$\alpha$"])   # わざと非 raw（化けた形）
+def test_control_chars_stop(s):
+    with pytest.raises(mixtext.BadText):
+        mixtext.parse(s)
+
+
+def test_odd_dollar_stops():
+    with pytest.raises(mixtext.BadText):
+        mixtext.parse(r"値は $\sqrt{x} 程度")
+
+
+def test_parse_kinds():
+    assert mixtext.parse(r"段の数 $\sqrt{X}$ は") == [("t", "段の数 "), ("m", r"\sqrt{X}"), ("t", " は")]
+
+
+def test_math_has_room_for_radical():
+    """根号の横棒が切れない: 数式の画像の上端の行に字があり、基準線の上の高さが画像の高さ以下"""
+    im, up, down = mixtext.math(r"\sqrt{X}", 40, (0, 0, 0))
+    a = np.asarray(im)[..., 3]
+    assert a[: max(3, a.shape[0] // 8)].max() > 0          # 上の方に横棒がある
+    assert up + down == im.size[1] and up > 0
+
+
+@needs_font
+def test_box_line_height_fits_math():
+    """行の高さは数式の高さに合わせる。分数の行の画像は、ふつうの行より高い"""
+    plain = mixtext.box(["あいう"], 800, 24, (0, 0, 0), scale=1.0)
+    frac = mixtext.box([r"あ $\frac{1}{2}$ う"], 800, 24, (0, 0, 0), scale=1.0)
+    assert frac.size[1] > plain.size[1]
+    a = np.asarray(frac)[..., 3]
+    rows = np.nonzero(a.max(1))[0]
+    assert rows[0] > 0 and rows[-1] < a.shape[0] - 1          # 上下で切れていない
+
+
+@needs_font
+def test_box_kinsoku_no_overflow():
+    """行頭に置けない字（」や、）を前の字と一緒に次の行へ送り、右にはみ出さない"""
+    w = 200
+    one = mixtext.box(["あ" * 8], w, 24, (0, 0, 0), scale=1.0)
+    im = mixtext.box(["あ" * 8 + "」です"], w, 24, (0, 0, 0), scale=1.0)
+    a = np.asarray(im)[..., 3]
+    assert im.size[0] == w and a[:, w - 3:].max() == 0             # 右の端に字がかかっていない
+    assert im.size[1] > one.size[1]                                # 2 行になった
+
+
+def _deck(tmp_path, fn):
+    import deckkit as K
+    p = K.new_deck()
+    s = K.blank(p)
+    fn(K, s)
+    out = tmp_path / "d.pptx"
+    p.save(out)
+    return out
+
+
+def test_deckkit_tidies_and_lint_clean(tmp_path):
+    import decklint
+    out = _deck(tmp_path, lambda K, s: K.text(s, K.Inches(1), K.Inches(1), K.Inches(8), K.Inches(1),
+                                              [[("8 月に 2 人", {}), (" 650", {"size": 30}), (" 個", {})]]))
+    runs = [r.text for sh in pptx.Presentation(out).slides[0].shapes for r in sh.text_frame.paragraphs[0].runs]
+    assert "".join(runs) == "8月に2人650個"
+    assert decklint.lint(str(out)) == []
+
+
+def test_deckkit_stops_on_control_chars(tmp_path):
+    with pytest.raises(mixtext.BadText):
+        _deck(tmp_path, lambda K, s: K.text(s, 0, 0, K.Inches(4), K.Inches(1), "3\times 10"))   # 非 raw の \t
+
+
+@needs_font
+def test_deckkit_math_becomes_picture(tmp_path):
+    import decklint
+    out = _deck(tmp_path, lambda K, s: K.text(s, 0, 0, K.Inches(8), K.Inches(1), r"段の数は $\sqrt{X}$"))
+    shapes = list(pptx.Presentation(out).slides[0].shapes)
+    assert len(shapes) == 1 and shapes[0].shape_type == 13       # 絵
+    assert decklint.lint(str(out)) == []
+
+
+def test_decklint_finds_raw_problems(tmp_path):
+    import decklint
+    p = pptx.Presentation()
+    s = p.slides.add_slide(p.slide_layouts[6])
+    tb = s.shapes.add_textbox(0, 0, 100, 100)
+    tb.text_frame.text = "2 人で √X 段、残り $x$"
+    out = tmp_path / "raw.pptx"
+    p.save(out)
+    rules = {r["rule"][:6] for r in decklint.lint(str(out)) if r["level"] == "E"}
+    assert any(r.startswith("数字と日本語") for r in rules)
+    assert any(r.startswith("「√」") for r in rules)
+    assert any(r.startswith("$ が残") for r in rules)
+
+
+def test_noautospace_patch(tmp_path):
+    import noautospace
+    src = tmp_path / "a.odp"
+    with zipfile.ZipFile(src, "w") as z:
+        z.writestr("mimetype", "application/vnd.oasis.opendocument.presentation")
+        z.writestr("content.xml", '<a><style:paragraph-properties fo:x="1"/>'
+                                  '<style:paragraph-properties style:text-autospace="ideograph-alpha"/></a>')
+        z.writestr("styles.xml", "<b/>")
+    n = noautospace.patch_odp(src, tmp_path / "b.odp")
+    s = zipfile.ZipFile(tmp_path / "b.odp").read("content.xml").decode()
+    assert n == 2 and "ideograph-alpha" not in s and s.count('text-autospace="none"') == 2
+    assert zipfile.ZipFile(tmp_path / "b.odp").infolist()[0].compress_type == zipfile.ZIP_STORED
+
+
+# ---------------------------------------------------------------- 動画の組み立て
+def _work(tmp_path, slides, dur=2.0):
+    w = tmp_path / "work"
+    (w / "voice").mkdir(parents=True)
+    json.dump({"lines": [{"start": i * dur, "dur": dur * 0.8} for i in range(len(slides))]}, open(w / "voice/timing.json", "w"))
+    json.dump(slides, open(w / "slides.json", "w"))
+    pages = tmp_path / "pages"
+    pages.mkdir()
+    for n, col in [(1, (200, 200, 200)), (2, (246, 246, 246)), (3, (90, 90, 90))]:
+        im = Image.new("RGB", (1920, 1080), col)
+        if n == 2:
+            im.paste((0, 0, 0), (100, 300, 900, 400))               # 覆う所の字（黒い帯）
+            im.paste((0, 0, 0), (1000, 500, 1800, 510))             # 横の線
+        im.save(pages / f"s-{n:02d}.png")
+    return w, pages
+
+
+def _video(tmp_path, scenes_src, slides=("1", "2", "2", "3")):
+    import deckvid
+    w, pages = _work(tmp_path, list(slides))
+    sc = tmp_path / "scenes.py"
+    sc.write_text(scenes_src, encoding="utf-8")
+    return deckvid.Video(str(w), str(pages), str(sc))
+
+
+def test_segments_and_last_page(tmp_path):
+    V = _video(tmp_path, "PRE, TAIL, END = 1.0, 1.5, 3.0\nLAST_PAGE = '1'\n")
+    keys = [(s["key"], round(s["t0"], 2), round(s["t1"], 2)) for s in V.seg]
+    # 行 i は 2i 秒に始まり 1.6 秒。場面は行の 0.5 秒前に替わる
+    assert keys == [("1", 0.0, 2.5), ("2", 2.5, 6.5), ("3", 6.5, 10.1), ("1", 10.1, 13.1)]
+
+
+def test_cover_reveals_on_line(tmp_path):
+    V = _video(tmp_path, "from dvlib import *\nPRE = 1.0\nCOVERS = {'2': [((100, 300, 900, 400), 2)]}\n")
+    # 場面 2 の 2 行目は 4+1=5 秒に始まる。既定で 0.15 秒前から 0.35 秒かけて外す
+    before = V.frame(4.0)[350, 500]
+    after = V.frame(5.5)[350, 500]
+    assert tuple(before) == (246, 246, 246) and tuple(after) == (0, 0, 0)
+
+
+def test_cells_cover_keeps_rule(tmp_path):
+    V = _video(tmp_path, "COVERS = {'2': [((1000, 480, 1800, 530, 'cells'), 2)]}\nPRE = 1.0\n")
+    f = V.frame(4.0)
+    assert tuple(f[502, 1400]) == (0, 0, 0)                        # 横の線は残る
+
+
+def test_check_covers_flags_cut_line(tmp_path):
+    V = _video(tmp_path, "COVERS = {'2': [((1200, 480, 1500, 530), 2)]}\n")   # 線を途中で切る
+    assert V.check_covers() == 3
+    V2 = _video(tmp_path / "b", "COVERS = {'2': [((90, 290, 910, 410), 2)]}\n")
+    assert V2.check_covers() == 0
+
+
+def test_scene_line_numbers(tmp_path):
+    _video(tmp_path, "")
+    import dvlib
+    S = dvlib.Scene("2")
+    assert (S.n, S.ls(1), S.ls(-1), S.le(2)) == (2, 3.2, 5.2, 6.8)
+    assert S.ls(3) > 100                                           # 無い行の時刻は来ない
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg が無い")
+def test_render_short_mp4(tmp_path):
+    w, pages = _work(tmp_path, ["1", "2"], dur=1.0)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", "2",
+                    str(w / "voice/master.wav")], check=True)
+    out = tmp_path / "o.mp4"
+    r = subprocess.run([sys.executable, str(SCRIPTS / "deckvid.py"), str(w), str(pages), "-", str(out), "--margin", "496"],
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr
+    assert out.stat().st_size > 1000
+
+
+def test_voice_gate_blocks_until_approved(tmp_path):
+    w, pages = _work(tmp_path, ["1", "2"], dur=1.0)
+    (w / "voice/master.wav").write_bytes(b"RIFF0000")
+    json.dump({"voice": {"review": "all"}}, open(w / "config.json", "w"))
+    r = subprocess.run([sys.executable, str(SCRIPTS / "deckvid.py"), str(w), str(pages), "-", str(tmp_path / "o.mp4")],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 7 and "--draft" in r.stderr
