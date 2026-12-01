@@ -143,7 +143,16 @@ def page_icon(cv, x, y, w, h, col=WHITE, a=1.0, lines=3):
         cv.line([(x + w * 0.2, yy), (x + w * 0.8, yy)], LGRAY, 2, a)
 
 
-WORK = os.path.expanduser(os.environ.get("AIK_WORK", "~/.local/share/video-scene/work/ai-knowledge"))
+def work_dir():
+    """語の時刻を読む作業フォルダ。声と行の時刻を読んだのと同じ所を使う:
+    deckvid が知らせた所（CTX.work、新しい deck-explainer）→ AIK_WORK → コマンドの 1 つ目の引数（deckvid.py・chk_words.py の作業フォルダ）"""
+    cands = [getattr(CTX, "work", None), os.environ.get("AIK_WORK")] + sys.argv[1:2] + ["~/.local/share/video-scene/work/ai-knowledge"]
+    for c in cands:
+        if c and os.path.exists(os.path.join(os.path.expanduser(c), "voice", "timing.json")):
+            return os.path.expanduser(c)
+    return os.path.expanduser(cands[-1])
+
+
 _words = {}
 MISS = []
 
@@ -152,7 +161,7 @@ def word_time(S, k, key):
     """場面 S の k 行目で、語 key が読まれ始める動画の時刻。聞き取り（master.words.json）に無ければ None"""
     if "w" not in _words:
         import json
-        p = os.path.join(WORK, "voice", "master.words.json")
+        p = os.path.join(work_dir(), "voice", "master.words.json")
         _words["w"] = json.load(open(p, encoding="utf-8")) if os.path.exists(p) else []
     i = S.i0 + k - 1
     ck = (i, key)
