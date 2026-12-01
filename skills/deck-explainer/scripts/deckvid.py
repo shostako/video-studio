@@ -12,6 +12,8 @@
   --still 秒 出力.png ...  その時刻の 1 コマを絵にする（何組でも）
   --times                  場面ごとの開始と終わりの時刻を出す
   --check-covers           覆いの縁がページの線や帯を切っていないかを調べる（疑いがあれば終了コード 3）
+  --check-words            scenes.py が S.word(行, "語") で合わせる語が、聞き取り（voice/master.words.json）に見つかるかを調べる
+                           （見つからない語があれば終了コード 3。全場面の各行の終わりのコマを 1 回ずつ描く）
   --margin N               左に N px の余白を空け、縮めたページを右に置く（マスコットのワイプ用。496 で vm layout と合う）
   --crf N                  画質（既定 20、--margin のときは 14）
   --draft                  声の確認（config の voice.review）が済んでいなくても書き出す（下書き。完成には使わない）"""
@@ -51,6 +53,7 @@ class Video:
         pj = os.path.join(pages_dir, "pages.json")
         CTX.pages = [str(s) for s in json.load(open(pj, encoding="utf-8"))] if os.path.exists(pj) else None
         CTX.pages_dir = pages_dir
+        CTX.work = work
         CTX.PRE = 1.2
         sc = load_scenes(scenes_path) if scenes_path and scenes_path != "-" else None
         g = lambda name, dv: getattr(sc, name, dv) if sc else dv
@@ -137,6 +140,21 @@ class Video:
             f = (g.astype(np.float32) * (1 - a) + f.astype(np.float32) * a).astype(np.uint8)
         return f
 
+    def check_words(self):
+        """全場面の各行の終わりのコマを描いて、S.word が引いた語のうち聞き取りに無い物を並べる"""
+        del dvlib.MISSING[:]
+        for seg in self.seg:
+            S = self.scene(seg)
+            if S is None:
+                continue
+            for k in range(1, S.n + 1):
+                self.frame_of(seg, S.le(k) - 0.05)
+        for key, k, word in dvlib.MISSING:
+            S = next(self.scene(sg) for sg in self.seg if sg["key"] == key and self.scene(sg) is not None)
+            print(f"{key:>4} 行{k:>3} 「{word}」が聞き取りに無い。聞き取り: {dvlib.heard(S.i0 + k - 1)}")
+        print(f"check-words: 見つからない語 {len(dvlib.MISSING)} 件" + ("（聞き取りの表記に合わせて語を選び直す）" if dvlib.MISSING else ""))
+        return 3 if dvlib.MISSING else 0
+
     def check_covers(self):
         bad, seen = 0, set()
         for seg in self.seg:
@@ -187,6 +205,8 @@ def main(argv):
         return 0
     if "--check-covers" in args:
         return V.check_covers()
+    if "--check-words" in args:
+        return V.check_words()
     if "--still" in args:
         i = args.index("--still")
         for tt, path in zip(args[i + 1::2], args[i + 2::2]):
@@ -228,4 +248,8 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except dvlib.StaleWords as x:
+        print(f"ERROR: {x}", file=sys.stderr)
+        sys.exit(3)
