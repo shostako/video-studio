@@ -71,12 +71,19 @@ def le(i):
 
 
 class Scene:
-    """場面（slides.json で同じ名前が続く行のまとまり）。k は場面の中の行の番号（1 始まり、-1 は最後の行）"""
+    """場面（slides.json で同じ名前が続く行のまとまり）。k は場面の中の行の番号（1 始まり、-1 は最後の行）。
+    同じページに戻ってくる台本（["1", "2", "1"]）では、まとまりごとに別の場面になる。i0 はそのまとまりの最初の行
+    （省くと最初のまとまり）"""
 
-    def __init__(self, key):
+    def __init__(self, key, i0=None):
         self.key = str(key)
-        self.i0 = CTX.slides.index(self.key)
-        self.n = CTX.slides.count(self.key)
+        self.i0 = CTX.slides.index(self.key) if i0 is None else i0
+        if CTX.slides[self.i0] != self.key:
+            raise ValueError(f"行 {self.i0} は場面 {self.key!r} ではない")
+        n = 0
+        while self.i0 + n < len(CTX.slides) and CTX.slides[self.i0 + n] == self.key:
+            n += 1
+        self.n = n
 
     def _k(self, k):
         return self.n + 1 + k if k < 0 else k

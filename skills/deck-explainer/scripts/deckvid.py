@@ -71,34 +71,38 @@ class Video:
         for i, s in enumerate(CTX.slides):
             if not order or order[-1][0] != s:
                 order.append((s, i))
-        seg = [{"key": s, "t0": 0.0 if k == 0 else dvlib.ls(i0) - 0.5} for k, (s, i0) in enumerate(order)]
+        seg = [{"key": s, "i0": i0, "t0": 0.0 if k == 0 else dvlib.ls(i0) - 0.5} for k, (s, i0) in enumerate(order)]
         for k in range(len(seg) - 1):
             seg[k]["t1"] = seg[k + 1]["t0"]
         seg[-1]["t1"] = dvlib.le(len(CTX.lines) - 1) + self.TAIL
         if self.LAST_PAGE is not None:
-            seg.append({"key": str(self.LAST_PAGE), "t0": seg[-1]["t1"], "t1": seg[-1]["t1"] + self.END})
+            seg.append({"key": str(self.LAST_PAGE), "i0": None, "t0": seg[-1]["t1"], "t1": seg[-1]["t1"] + self.END})
         self.seg, self.TOTAL = seg, seg[-1]["t1"]
 
-    def scene(self, key):
-        if key not in self._scene:
-            self._scene[key] = Scene(key) if key in CTX.slides else None
-        return self._scene[key]
+    def scene(self, seg):
+        """その区間（同じ名前が続く行のまとまり）の場面。台詞の無い区間（LAST_PAGE）は None"""
+        k = (seg["key"], seg.get("i0"))
+        if k not in self._scene:
+            self._scene[k] = Scene(seg["key"], seg["i0"]) if seg.get("i0") is not None else None
+        return self._scene[k]
 
-    def covers(self, key):
-        """[(box, 行, ずらす秒, かける秒)]。COVERS の値が関数なら、場面ごとに 1 回だけ呼ぶ"""
-        if key not in self._covers:
-            v = self.COVERS.get(key, [])
+    def covers(self, seg):
+        """[(box, 行, ずらす秒, かける秒)]。COVERS の値が関数なら、区間ごとに 1 回だけ呼ぶ"""
+        k = (seg["key"], seg.get("i0"))
+        if k not in self._covers:
+            v = self.COVERS.get(seg["key"], [])
             if callable(v):
-                v = v(self.scene(key))
+                v = v(self.scene(seg))
             out = []
             for c in v:
-                box, k, *rest = c
-                out.append((box, k, rest[0] if rest else -0.15, rest[1] if len(rest) > 1 else 0.35))
-            self._covers[key] = out
-        return self._covers[key]
+                box, ln, *rest = c
+                out.append((box, ln, rest[0] if rest else -0.15, rest[1] if len(rest) > 1 else 0.35))
+            self._covers[k] = out
+        return self._covers[k]
 
-    def frame_of(self, key, t):
-        S = self.scene(key)
+    def frame_of(self, seg, t):
+        key = seg["key"]
+        S = self.scene(seg)
         if key in self.SCENES:
             img = np.array(self.SCENES[key](t, S), np.uint8)[..., :3].copy()
         else:
@@ -113,8 +117,8 @@ class Video:
             else:
                 img[y:y + h, x:x + w] = f
         if S is not None:
-            for box, k, off, dur in self.covers(key):
-                a = 1 - ease((t - (S.ls(k) + off)) / dur)
+            for box, ln, off, dur in self.covers(seg):
+                a = 1 - ease((t - (S.ls(ln) + off)) / dur)
                 if a > 0:
                     tgt = dvlib.blank_cells(key, box) if len(box) > 4 and box[4] == "cells" else None
                     dvlib.cover(img, box, a, tgt)
@@ -125,26 +129,30 @@ class Video:
     def frame(self, t):
         seg = self.seg
         cur = next((s for s in seg if s["t0"] <= t < s["t1"]), seg[-1])
-        f = self.frame_of(cur["key"], t)
+        f = self.frame_of(cur, t)
         k = seg.index(cur)
         if k > 0 and t < cur["t0"] + self.XF:
-            g = self.frame_of(seg[k - 1]["key"], t)
+            g = self.frame_of(seg[k - 1], t)
             a = ease((t - cur["t0"]) / self.XF)
             f = (g.astype(np.float32) * (1 - a) + f.astype(np.float32) * a).astype(np.uint8)
         return f
 
     def check_covers(self):
-        bad = 0
-        for key in sorted({s["key"] for s in self.seg}, key=lambda s: (len(s), s)):
-            if key in self.SCENES or not self.covers(key):
+        bad, seen = 0, set()
+        for seg in self.seg:
+            key = seg["key"]
+            if key in self.SCENES or seg.get("i0") is None:
                 continue
-            for box, k, *_ in self.covers(key):
+            for box, ln, *_ in self.covers(seg):
+                if (key, tuple(box)) in seen:
+                    continue
+                seen.add((key, tuple(box)))
                 if len(box) > 4:
-                    print(f"{key:>4} 行{k:>3} {tuple(box[:4])}  罫を残す覆い（目で見る）")
+                    print(f"{key:>4} 行{ln:>3} {tuple(box[:4])}  罫を残す覆い（目で見る）")
                     continue
                 p = dvlib.edge_problems(page(key), box)
                 bad += bool(p)
-                print(f"{key:>4} 行{k:>3} {tuple(box[:4])}  " + ("OK" if not p else "疑い: " + "、".join(p)))
+                print(f"{key:>4} 行{ln:>3} {tuple(box[:4])}  " + ("OK" if not p else "疑い: " + "、".join(p)))
         print(f"check-covers: 疑い {bad} 件" + ("（--still でその場面の現す前のコマを見る）" if bad else ""))
         return 3 if bad else 0
 

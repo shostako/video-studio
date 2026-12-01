@@ -226,3 +226,29 @@ def test_voice_gate_blocks_until_approved(tmp_path):
     r = subprocess.run([sys.executable, str(SCRIPTS / "deckvid.py"), str(w), str(pages), "-", str(tmp_path / "o.mp4")],
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 7 and "--draft" in r.stderr
+
+
+def test_revisited_page_gets_its_own_timing(tmp_path):
+    """同じページに戻ってきた区間は、その区間の行の時刻で覆いを外す（最初の区間の時刻を使わない）"""
+    V = _video(tmp_path, "from dvlib import *\nPRE = 1.0\nCOVERS = {'2': [((100, 300, 900, 400), 2)]}\n",
+               slides=("2", "2", "1", "2", "2"))
+    # 行 i は 2i+1 秒に始まる。2 回目の区間の 2 行目は 9 秒。最初の区間の 2 行目（3 秒）では外れない
+    assert tuple(V.frame(7.5)[350, 500]) == (246, 246, 246)
+    assert tuple(V.frame(9.5)[350, 500]) == (0, 0, 0)
+    import dvlib
+    assert dvlib.Scene("2", 3).n == 2 and dvlib.Scene("2").n == 2
+
+
+@needs_font
+def test_math_box_tidies_run_boundaries(tmp_path):
+    """数式を含む文字の箱でも、run の切れ目の数字と日本語の間の空白を取る（絵になるので decklint では見つけられない）"""
+    import deckkit as K
+    seen = []
+    orig = K.mixtext.box
+    K.mixtext.box = lambda paras, *a, **k: (seen.append(paras), orig(paras, *a, **k))[1]
+    try:
+        _deck(tmp_path, lambda K, s: K.text(s, 0, 0, K.Inches(8), K.Inches(1),
+                                            [[("2", {}), (" 人で $x$", {}), (" の", {"bold": True})]]))
+    finally:
+        K.mixtext.box = orig
+    assert [t for t, _ in seen[0][0]] == ["2", "人で $x$", "の"]

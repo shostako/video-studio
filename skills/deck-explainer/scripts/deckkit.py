@@ -88,10 +88,10 @@ def _tidy_runs(para):
     """大きさの違う run の切れ目をまたぐ数字と日本語の間の空白も取る（「650」＋「 個」→「650」＋「個」、
     「人」＋「 650」→「人」＋「650」）。空白が切れ目のどちら側にあっても取る"""
     out = [list(r) for r in para]
-    num, cjk = r"[0-9%％]", _CJK
+    num, cjk = r"[0-9%％$]", _CJK          # $ は数式の閉じ（「$x$」＋「 の」）と開き（「段の」＋「 $x$」）
     for i in range(1, len(out)):
         a, b = out[i - 1][0], out[i][0]
-        for left, right in ((num, cjk), (cjk, "[0-9]")):
+        for left, right in ((num, cjk), (cjk, r"[0-9$]")):
             if re.search(left + " *$", a) and re.match(" *" + right, b) and (a.endswith(" ") or b.startswith(" ")) \
                     and re.search(left + "$", a.rstrip(" ")) and re.match(right, b.lstrip(" ")):
                 out[i - 1][0], out[i][0] = a.rstrip(" "), b.lstrip(" ")
@@ -125,7 +125,7 @@ def _text_img(s, x, y, w, h, runs, size, color, bold, align, anchor, spacing):
             para = para["p"]
         if isinstance(para, str):
             para = [(para, {})]
-        para = [(t, {**o, **({"color": conv(o["color"])} if "color" in o else {})}) for t, o in para]
+        para = [(t, {**o, **({"color": conv(o["color"])} if "color" in o else {})}) for t, o in _tidy_runs(para)]
         norm.append({"p": para, **meta} if meta else para)
     wpx = (w - Inches(0.1)) / 914400 * 72 * SC
     al = {PP_ALIGN.CENTER: "c", PP_ALIGN.RIGHT: "r"}.get(align, "l")
