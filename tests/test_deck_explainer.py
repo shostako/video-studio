@@ -334,3 +334,30 @@ def test_check_words_revisited_scene_and_dropped_line(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "一回目" in out and "二回目" in out and "この行は聞き取りに無い" in out
     assert dvlib.heard(3) == "" and dvlib.word_time(3, "") is None
+
+
+def test_find_font_looks_into_subfolders(tmp_path, monkeypatch):
+    """字形は ~/.local/share/fonts のサブフォルダからも探す（fc-list と同じ）"""
+    d = tmp_path / ".local/share/fonts/bizud"
+    d.mkdir(parents=True)
+    (d / "BIZUDPGothic-Regular.ttf").write_bytes(b"x")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("DECK_FONT_R", raising=False)
+    got = mixtext._find_font("DECK_FONT_R", ("BIZ-UDGothicR.ttc", "BIZUDPGothic-Regular.ttf"))
+    assert got == str(d / "BIZUDPGothic-Regular.ttf")
+
+
+def test_superscript_after_slanted_is_tightened():
+    """斜体の字のあとの上付きの手前を詰める（既定のままだと r と 2 の間が空く）"""
+    M = pytest.importorskip("matplotlib._mathtext")
+    assert M.ComputerModernFontConstants.delta_slanted == mixtext.SUP_KERN
+    mixtext._mc.clear(); mixtext._parser._parse_cached.cache_clear()
+    w_tight = mixtext.math("r^2", 80, (0, 0, 0))[0].size[0]
+    M.ComputerModernFontConstants.delta_slanted = 0.3
+    mixtext._mc.clear(); mixtext._parser._parse_cached.cache_clear()
+    try:
+        w_wide = mixtext.math("r^2", 80, (0, 0, 0))[0].size[0]
+    finally:
+        M.ComputerModernFontConstants.delta_slanted = mixtext.SUP_KERN
+        mixtext._mc.clear(); mixtext._parser._parse_cached.cache_clear()
+    assert w_tight < w_wide

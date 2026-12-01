@@ -29,13 +29,18 @@ for t in soffice pdftoppm ffmpeg ffprobe; do
     ok=0
   fi
 done
-# 字形: mixtext（数式まじりの文字）と LibreOffice の両方が BIZ UDゴシックを使う。LibreOffice は fc-list で見える物しか使えない
-F="$(fc-list : file family 2>/dev/null | grep "BIZ UDPGothic" | head -1 | cut -d: -f1)"
-if [ -n "$F" ]; then say "ok   BIZ UDゴシック ($F)"
+# 字形: 資料を組む部品（mixtext）と LibreOffice の両方が BIZ UDゴシックを使う。両方が見つけられることを確かめる
+#   mixtext は字形のファイルを自分で探す（DECK_FONT_R/B → ~/.local/share/fonts と ~/.fonts の下 → /usr/share/fonts の下 → Windows の Fonts）
+#   LibreOffice は fc-list で見える物しか使えない
+MF="$("$PY" -c "import sys; sys.path.insert(0, sys.argv[1]); import mixtext; print(mixtext.FR or '')" "$(dirname "$(readlink -f "$0")")" 2>/dev/null)"
+FC="$(fc-list : file family 2>/dev/null | grep "BIZ UDPGothic" | head -1 | cut -d: -f1)"
+if [ -n "$MF" ] && [ -n "$FC" ]; then say "ok   BIZ UDゴシック ($MF)"
 else
-  say "NG   BIZ UDゴシックが無い。Ubuntu: sudo apt install fonts-morisawa-bizud-gothic"
-  say "     （または Google Fonts の BIZ UDGothic / BIZ UDPGothic を ~/.local/share/fonts に置いて fc-cache -f。"
-  say "      別の場所なら DECK_FONT_R・DECK_FONT_B で .ttc を指す）"
+  [ -z "$MF" ] && say "NG   BIZ UDゴシックを、資料を組む部品が見つけられない（BIZ-UDGothicR.ttc か BIZUDPGothic-Regular.ttf）"
+  [ -z "$FC" ] && say "NG   BIZ UDPゴシックが fc-list に無い（LibreOffice が使えない）"
+  say "     入れ方: Ubuntu 24.04 以降は sudo apt install fonts-morisawa-bizud-gothic"
+  say "     apt に無い版（22.04 など）は、Google Fonts の BIZ UDGothic / BIZ UDPGothic の .ttf を ~/.local/share/fonts（サブフォルダでもよい）に置いて fc-cache -f"
+  say "     別の場所なら DECK_FONT_R・DECK_FONT_B で字形のファイルを指す"
   ok=0
 fi
 [ $ok -eq 1 ] && say "deck-explainer: 準備 OK" || { say "deck-explainer: 足りない物がある"; exit 1; }
