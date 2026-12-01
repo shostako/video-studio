@@ -298,7 +298,7 @@ def test_word_time_and_missing(tmp_path):
     assert S.word(1, "練習") == pytest.approx(3.2) and S.word(1, "計算") == pytest.approx(4.2)   # 聞き取りの時刻 + PRE
     assert S.word(2, "補題") == S.ls(2)                    # 聞き取りに無い語は、行の始まり
     assert tuple(V.frame(4.1)[15, 35]) != (255, 0, 0) and tuple(V.frame(4.3)[15, 35]) == (255, 0, 0)
-    assert V.check_words() == 3 and dvlib.MISSING == [("2", 2, "補題")]
+    assert V.check_words() == 3 and dvlib.MISSING == [("2", 2, "補題", 2)]
     assert "歩題" in dvlib.heard(S.i0 + 1)
 
 
@@ -315,3 +315,22 @@ def test_stale_words_stop(tmp_path):
 def test_no_word_use_needs_no_words_file(tmp_path):
     V = _video(tmp_path, "COVERS = {'2': [((100, 300, 900, 400), 2)]}\n")     # S.word を使わなければ、記録が無くても動く
     assert V.frame(4.0).shape == (1080, 1920, 3) and V.check_words() == 0
+
+
+def test_check_words_revisited_scene_and_dropped_line(tmp_path, capsys):
+    """戻ってきた場面の 2 回目の区間の見つからない語は、その区間の聞き取りで出す。聞き取りが行ごと落ちていても止まらない"""
+    import deckvid, dvlib
+    w, pages = _work(tmp_path, ["2", "1", "2", "2"])
+    (w / "voice/master.wav").write_bytes(b"RIFF0000")
+    # 行 0（0〜1.6 秒）は「一回目」、行 2（4〜5.6 秒）は「二回目」。行 3（6〜7.6 秒）は聞き取りが落とした
+    json.dump([["一回目", 0.2, 1.0], ["二回目", 4.2, 5.0]], open(w / "voice/master.words.json", "w"), ensure_ascii=False)
+    t = os.path.getmtime(w / "voice/master.wav") + 100
+    os.utime(w / "voice/master.words.json", (t, t))
+    sc = tmp_path / "scenes.py"
+    sc.write_text("from dvlib import *\ndef post(img, t, S):\n    S.word(1, '補題'); S.word(2, '補題')\n    return img\nPOST = {'2': post}\n", encoding="utf-8")
+    V = deckvid.Video(str(w), str(pages), str(sc))
+    assert V.check_words() == 3
+    assert ("2", 1, "補題", 0) in dvlib.MISSING and ("2", 1, "補題", 2) in dvlib.MISSING and ("2", 2, "補題", 3) in dvlib.MISSING
+    out = capsys.readouterr().out
+    assert "一回目" in out and "二回目" in out and "この行は聞き取りに無い" in out
+    assert dvlib.heard(3) == "" and dvlib.word_time(3, "") is None

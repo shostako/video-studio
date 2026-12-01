@@ -149,9 +149,9 @@ class Video:
                 continue
             for k in range(1, S.n + 1):
                 self.frame_of(seg, S.le(k) - 0.05)
-        for key, k, word in dvlib.MISSING:
-            S = next(self.scene(sg) for sg in self.seg if sg["key"] == key and self.scene(sg) is not None)
-            print(f"{key:>4} 行{k:>3} 「{word}」が聞き取りに無い。聞き取り: {dvlib.heard(S.i0 + k - 1)}")
+        for key, k, word, i in dvlib.MISSING:
+            got = dvlib.heard(i)
+            print(f"{key:>4} 行{k:>3}（全体の {i + 1} 行目）「{word}」が聞き取りに無い。聞き取り: {got or '（この行は聞き取りに無い）'}")
         print(f"check-words: 見つからない語 {len(dvlib.MISSING)} 件" + ("（聞き取りの表記に合わせて語を選び直す）" if dvlib.MISSING else ""))
         return 3 if dvlib.MISSING else 0
 

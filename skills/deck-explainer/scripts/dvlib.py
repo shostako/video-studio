@@ -104,10 +104,11 @@ class Scene:
         """k 行目で、語 key が読まれ始める時刻。聞き取りに無ければ default（省くと k 行目の始まり）を返し、MISSING に控える。
         列挙を読み上げる所（「A、B、C」）で、図の項目をその語に合わせて出すために使う"""
         k = self._k(k)
-        t = word_time(self.i0 + k - 1, key) if 1 <= k <= self.n else None
+        i = self.i0 + k - 1
+        t = word_time(i, key) if 1 <= k <= self.n else None
         if t is None:
-            if 1 <= k <= self.n and (self.key, k, key) not in MISSING:
-                MISSING.append((self.key, k, key))
+            if 1 <= k <= self.n and (self.key, k, key, i) not in MISSING:
+                MISSING.append((self.key, k, key, i))       # i（全体の行の番号）で、戻ってきた場面の別の区間と区別する
             return self.ls(k) if default is None else default
         return t
 
@@ -118,7 +119,7 @@ class StaleWords(RuntimeError):
 
 
 _words = {}
-MISSING = []            # 聞き取りに見つからなかった語 [(場面, 行, 語)]。deckvid.py --check-words が出す
+MISSING = []            # 聞き取りに見つからなかった語 [(場面, 場面の中の行, 語, 全体の行の番号)]。deckvid.py --check-words が出す
 
 
 def words_path():
@@ -140,6 +141,15 @@ def words_problem():
 def word_time(i, key):
     """行 i（全体の 0 始まり）で、語 key が読まれ始める動画の時刻。聞き取りに無ければ None。
     記録が無い・声より古いときは StaleWords（ずれた動画を黙って作らない）"""
+    k = (CTX.work, i, key)
+    if k not in _words:
+        chars = [(ch, ws + (we - ws) * j / len(w)) for w, ws, we in _line_words(i) for j, ch in enumerate(w)]
+        j = "".join(c for c, _ in chars).find(key) if key else -1
+        _words[k] = chars[j][1] + CTX.PRE if 0 <= j < len(chars) else None
+    return _words[k]
+
+
+def _all_words():
     ck = (CTX.work, "words")
     if ck not in _words:
         why = words_problem()
@@ -147,25 +157,19 @@ def word_time(i, key):
             raise StaleWords(why)
         import json
         _words[ck] = json.load(open(words_path(), encoding="utf-8"))
-    k = (CTX.work, i, key)
-    if k not in _words:
-        a = CTX.lines[i]["start"] - 0.05
-        b = a + CTX.lines[i]["dur"] + 0.3
-        chars = []
-        for w, ws, we in _words[ck]:
-            if a <= ws < b and w:
-                chars += [(ch, ws + (we - ws) * j / len(w)) for j, ch in enumerate(w)]
-        j = "".join(c for c, _ in chars).find(key)
-        _words[k] = chars[j][1] + CTX.PRE if j >= 0 else None
-    return _words[k]
+    return _words[ck]
+
+
+def _line_words(i):
+    """行 i の時間の中で聞き取られた語 [(語, 始め, 終わり)]。聞き取りがその行を落としていれば空"""
+    a = CTX.lines[i]["start"] - 0.05
+    b = a + CTX.lines[i]["dur"] + 0.3
+    return [(w, ws, we) for w, ws, we in _all_words() if a <= ws < b and w]
 
 
 def heard(i):
-    """行 i の聞き取りの文字（語が見つからないときに、何と聞き取られたかを見る）"""
-    word_time(i, "")
-    a = CTX.lines[i]["start"] - 0.05
-    b = a + CTX.lines[i]["dur"] + 0.3
-    return "".join(w for w, ws, _ in _words[(CTX.work, "words")] if a <= ws < b)
+    """行 i の聞き取りの文字（語が見つからないときに、何と聞き取られたかを見る）。行ごと落ちていれば空の文字列"""
+    return "".join(w for w, _, _ in _line_words(i))
 
 
 # ---------------------------------------------------------------- 絵
