@@ -401,6 +401,14 @@ def run_reviewer(rundir, prompt, images, timeout):
     return d, name
 
 
+def _stale_pages(pages_dir, pages, page_nums):
+    """ページの絵が、今の資料から作った物かを見る。古い（か、作った記録が無い）ページの番号を返す。
+    資料の図を直したあと絵を作り直さずに確かめに出すと、役は古い図を見るのに、新しい資料が「確かめた」になってしまう"""
+    p = os.path.join(pages_dir, "pages.stamp.json")
+    got = json.load(open(p, encoding="utf-8")).get("pages", []) if os.path.exists(p) else []
+    return [n for n in page_nums if n > len(got) or got[n - 1] != page_hash(pages[n - 1])]
+
+
 def _prep_images(rundir, pages_dir, page_nums, extra):
     """見せる絵を、幅 1280 の JPEG にして rundir に置く。[(札, パス)]"""
     from PIL import Image
@@ -498,10 +506,13 @@ def cmd_codex(a):
             return 0
     nosrc = r["nosrc"]
     _print_nosrc(nosrc)
+    page_nums = (targets[1] if targets else [p["n"] for p in pages or []]) if a.pages else []
+    stale = _stale_pages(a.pages, pages, page_nums) if page_nums else []
+    if stale:
+        sys.exit(f"review: ページの絵が今の資料と合わない（{_span(stale)} ページ）。pages.py を流し直してから確かめる")
     n = len(st["runs"]) + 1
     rundir = os.path.abspath(os.path.join(d, "review", f"run-{n:02d}"))
     os.makedirs(rundir, exist_ok=True)
-    page_nums = (targets[1] if targets else [p["n"] for p in pages or []]) if a.pages else []
     images = _prep_images(rundir, a.pages, page_nums, a.image or [])
     focus = a.focus
     if focus and os.path.exists(focus):

@@ -625,3 +625,23 @@ def test_review_source_ledger_change_needs_recheck(tmp_path):
         f.write("（書式の直し）\n")
     assert review.problem(str(w)) is not None
     assert _review(["settle", str(w), "--sources", "--note", "書式を直しただけ"]).returncode == 0
+
+
+def test_review_rejects_page_images_older_than_deck(tmp_path):
+    """資料を直したあと、絵を作り直さずに確かめに出すと止まる（役が古い図を見て、新しい資料が確かめ済みになるのを防ぐ）"""
+    import review
+    w = tmp_path / "w"
+    w.mkdir()
+    (w / "sources.md").write_text("- 262 人、2013 | 回答の数、年 | 報告 | https://example.org\n", encoding="utf-8")
+    deck = _fact_deck(tmp_path, "2013年に始まった", "回答は262人")
+    pages = tmp_path / "pg"
+    pages.mkdir()
+    Image.new("RGB", (1920, 1080), "white").save(pages / "s-01.png")
+    json.dump({"pages": [review.page_hash(p) for p in review.read_deck(str(deck))]}, open(pages / "pages.stamp.json", "w"))
+    fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
+    env = {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""}
+    assert _review(["codex", str(w), "--deck", str(deck), "--pages", str(pages)], env).returncode == 0
+    deck2 = _fact_deck(tmp_path, "2013年に始まった", "回答は262人だった")            # 資料を直したが、絵はそのまま
+    r = _review(["codex", str(w), "--deck", str(deck2), "--pages", str(pages), "--only-changed"], env)
+    assert r.returncode != 0 and "pages.py を流し直して" in r.stderr
+    assert "確かめていないページ 1 枚" in review.problem(str(w))                  # 確かめ済みにはなっていない
