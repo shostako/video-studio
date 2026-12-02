@@ -4,7 +4,7 @@ import math
 import os
 import sys
 
-sys.path.insert(0, os.path.expanduser("~/.claude/skills/deck-explainer/scripts"))
+sys.path.insert(0, os.path.expanduser(os.environ.get("DECK_SCRIPTS") or "~/.claude/skills/deck-explainer/scripts"))
 from dvlib import *  # noqa: F401,F403
 
 FW, FH, SS = 1742, 640, 2
@@ -260,6 +260,7 @@ def fig_2(t, S):
     cv.text(rx + rw - 24, 114, f"後手 {round((1 - p) * 100)}%", 40, INK, True, "rm")
     a2 = A(2)
     cv.text(rx, 190, "2013年の竜王戦：タイトル戦の中継に、評価値が本格的に出た早い例", 26, GRAY, False, "la", a2)
+    cv.text(rx, 356, "※ 盤面（横歩取りの出だし）と勝率と手は、説明のための例。実際の対局の中継ではない", 20, GRAY, False, "la")
     if best > 0:
         cv.rect(rx, 250, rx + 440, 340, fill=WHITE, outline=BLUE, w=4, r=14, a=best)
         cv.text(rx + 26, 295, "AI の最善の手　▲2四歩", 34, BLUE, True, "lm", best)
@@ -329,7 +330,7 @@ def fig_2b(t, S):
             yy = py + 110 + i * 62
             cv.text(px + 26, yy, f"問{i + 1}　答え", 28, INK, False, "lm", a)
             cv.circ(px + 240, yy, 22, outline=RED, w=5, a=A(4, 0.8 + 0.3 * i))
-        cv.text(x + W3 / 2 + 20, 515, "答えで育て、答えで評価してきた", 28, NAVY, True, "ma", a)
+        cv.text(x + W3 / 2 + 20, 515, "解くことが、育成と評価の方法の一つ", 26, NAVY, True, "ma", a)
         if hit > 0:
             zz = [(px + 184 + (9 if i % 2 else -9), py + i * 38) for i in range(11)]
             cv.line(zz, RED, 6, hit)
@@ -338,67 +339,59 @@ def fig_2b(t, S):
 
 
 # ================================================================ 3 盤上の年表
-def _curve(year, cross, k, top):
-    c0 = cross + k * math.log(top - 1)
-    return top / (1 + math.exp(-(year - c0) / k))
+# 出来事と年だけを置く。AI の強さの曲線は描かない（測った値が無いので、形に根拠が無い。2026-12-02 の確かめで直した）
+EV3 = [(1997, "チェス", BLUE), (2016, "囲碁", RED), (2017, "将棋", GREEN), (2019, "囲碁", NAVY)]
 
 
 def fig_3(t, S):
     A, P, T = timing(t, S)
     cv = Cv()
-    X0, X1, Y0, Y1 = 150, 1690, 590, 70
-    xx = lambda yr: X0 + (yr - 1988) / (2023 - 1988) * (X1 - X0)
-    yy = lambda v: Y0 + v / 2.0 * (Y1 - Y0)
-    cv.line([(X0, Y1 - 20), (X0, Y0), (X1, Y0)], INK, 4)
-    for yr in (1990, 2000, 2010, 2020):
-        cv.line([(xx(yr), Y0), (xx(yr), Y0 + 10)], INK, 3)
-        cv.text(xx(yr), Y0 + 14, str(yr), 24, GRAY, False, "ma")
-    cv.text(X0 - 14, Y1 - 6, "AI の強さ", 24, GRAY, True, "rs")
-    cv.text(X0 - 14, Y1 + 22, "（模式図）", 20, GRAY, False, "rs")
-    cv.dash(X0, yy(1), X1, yy(1), GOLD, 4)
-    cv.text(X0 + 12, yy(1) - 12, "人間の頂点", 28, GOLD, True, "ls")
-    series = [("チェス", 1997, 5.0, 1.95, BLUE, 2), ("囲碁", 2016, 1.6, 1.8, RED, 3), ("将棋", 2017, 3.0, 1.62, GREEN, 5)]
-    for name, cross, k, top, col, ln in series:
-        u = 1.0 if S is None else min(max((T - S.ls(ln) + 0.6) / 4.0, 0), 1)
-        if ln == 2 and S is not None:
-            u = min(max((T - S.ls(1) - 0.3) / (S.ls(2) + 3.0 - S.ls(1)), 0), 1)
-        if u <= 0:
-            continue
-        end = 1988 + (2023 - 1988) * u
-        pts = [(xx(1988 + (end - 1988) * i / 120), yy(_curve(1988 + (end - 1988) * i / 120, cross, k, top))) for i in range(121)]
-        cv.line(pts, col, 7)
-        cv.text(pts[-1][0] + 8 if u < 1 else X1 + 6, pts[-1][1], name if u < 1 else "", 24, col, True, "lm")
-        if end >= cross:
-            cv.circ(xx(cross), yy(1), 13, fill=col, outline=WHITE, w=3)
-    # 凡例
-    for i, (name, _, _, _, col, ln) in enumerate(series):
-        a = A(ln, -0.3) if ln != 2 else A(1)
-        cv.line([(X0 + 40 + i * 190, 26), (X0 + 90 + i * 190, 26)], col, 7, a)
-        cv.text(X0 + 100 + i * 190, 26, name, 28, col, True, "lm", a)
-    # 出来事
-    a = A(2, 1.6)
-    cv.text(xx(1997) - 20, yy(1) - 150, "1997", 44, BLUE, True, "rs", a)
-    cv.text(xx(1997) - 20, yy(1) - 112, "Deep Blue が、世界王者", 26, INK, False, "rs", a)
-    cv.text(xx(1997) - 20, yy(1) - 78, "カスパロフに勝つ", 26, INK, False, "rs", a)
-    cv.line([(xx(1997) - 12, yy(1) - 70), (xx(1997) - 4, yy(1) - 14)], BLUE, 3, a)
-    a = A(3, 1.6)
-    cv.text(xx(2016) - 26, yy(1) - 150, "2016", 44, RED, True, "rs", a)
-    cv.text(xx(2016) - 26, yy(1) - 112, "AlphaGo が、イ・セドルに 4勝1敗", 26, INK, False, "rs", a)
-    cv.line([(xx(2016) - 18, yy(1) - 104), (xx(2016) - 5, yy(1) - 14)], RED, 3, a)
-    a = A(4)
-    cv.rect(xx(2016) - 470, yy(1) - 96, xx(2016) - 40, yy(1) - 50, fill=WHITE, outline=RED, w=3, r=22, a=a)
-    cv.text(xx(2016) - 255, yy(1) - 73, "人間の 1 勝：第4局の 78手目", 24, RED, True, "mm", a)
-    a = A(5, 1.6)
-    cv.text(X1, yy(1) + 212, "2017", 44, GREEN, True, "rs", a)
-    cv.text(X1, yy(1) + 246, "Ponanza が、佐藤天彦名人に 2連勝", 26, INK, False, "rs", a)
-    cv.line([(X1 - 110, yy(1) + 176), (xx(2017) + 8, yy(1) + 14)], GREEN, 3, a)
-    a = A(6)
-    if a > 0:
-        gy = yy(_curve(2019, 2016, 1.6, 1.8))
-        cv.circ(xx(2019), gy, 11, fill=NAVY, outline=WHITE, w=3, a=a)
-        cv.text(X1, 20, "2019　イ・セドルが引退", 30, NAVY, True, "ra", a)
-        cv.text(X1, 58, "「一番になっても、倒せない存在がある」", 24, GRAY, False, "ra", a)
-        cv.line([(xx(2019), gy - 12), (xx(2019) + 40, 94)], NAVY, 3, a)
+    X0, X1, AY = 120, 1690, 330
+    xx = lambda yr: 150 + (yr - 1994) / (2021 - 1994) * (1640 - 150)
+    u = 1.0 if S is None else min(max((T - S.ls(1) - 0.3) / 2.5, 0), 1)
+    cv.line([(X0, AY), (X0 + (X1 - X0) * u, AY)], INK, 5)
+    if u >= 1:
+        cv.poly([(X1 + 22, AY), (X1, AY - 12), (X1, AY + 12)], fill=INK)
+    for yr in (2000, 2010, 2020):
+        if xx(yr) <= X0 + (X1 - X0) * u:
+            cv.line([(xx(yr), AY - 8), (xx(yr), AY + 8)], INK, 3)
+            cv.text(xx(yr), AY + 14, str(yr), 22, GRAY, False, "ma")
+    # 左下：盤をはさむ人間と AI
+    a1 = A(1)
+    person(cv, 190, 610, 130, NAVY, a1)
+    _board(cv, 270, 500, 170, 100, a1)
+    robot(cv, 520, 610, 130, RED, a1)
+    cv.text(355, 452, "盤の上で", 26, GRAY, True, "ma", a1)
+    al = [A(2, 1.6), A(3, 1.6), A(5, 1.6), A(6)]
+    for (yr, game, col), a in zip(EV3, al):
+        cv.circ(xx(yr), AY, 15, fill=col, outline=WHITE, w=4, a=a)
+    # 1997
+    a, x = al[0], xx(1997)
+    cv.line([(x, AY - 18), (x, 256)], BLUE, 3, a)
+    cv.text(x - 40, 110, "1997", 48, BLUE, True, "la", a)
+    chip(cv, x - 40 + tw("1997", 48, True) + 16, 138, "チェス", 24, WHITE, BLUE, None, a, h=44)
+    cv.text(x - 40, 176, "Deep Blue が、世界王者", 28, INK, False, "la", a)
+    cv.text(x - 40, 212, "カスパロフに勝つ", 28, INK, False, "la", a)
+    # 2016
+    a, x = al[1], xx(2016)
+    cv.line([(x, AY - 18), (x, 202)], RED, 3, a)
+    cv.text(1400, 36, "2016", 48, RED, True, "ra", a)
+    chip(cv, 1400 - tw("2016", 48, True) - 16, 64, "囲碁", 24, WHITE, RED, None, a, "r", h=44)
+    cv.text(1400, 100, "AlphaGo が、イ・セドルに 4勝1敗", 28, INK, False, "ra", a)
+    a4 = A(4)
+    cv.rect(970, 146, 1400, 192, fill=WHITE, outline=RED, w=3, r=22, a=a4)
+    cv.text(1185, 169, "人間の 1 勝：第4局の 78手目", 24, RED, True, "mm", a4)
+    # 2017
+    a, x = al[2], xx(2017)
+    cv.line([(x, AY + 18), (x, 392)], GREEN, 3, a)
+    cv.text(1450, 396, "2017", 48, GREEN, True, "ra", a)
+    chip(cv, 1450 - tw("2017", 48, True) - 16, 424, "将棋", 24, WHITE, GREEN, None, a, "r", h=44)
+    cv.text(1450, 460, "Ponanza が、佐藤天彦名人に 2連勝", 28, INK, False, "ra", a)
+    # 2019
+    a, x = al[3], xx(2019)
+    cv.line([(x, AY + 18), (x, 520)], NAVY, 3, a)
+    cv.text(1722, 526, "2019　イ・セドルが引退", 32, NAVY, True, "ra", a)
+    cv.text(1722, 574, "「一番になっても、倒せない存在がある」", 24, GRAY, False, "ra", a)
     return cv.out()
 
 
@@ -414,8 +407,8 @@ def fig_4(t, S):
     a = A(2)
     if a > 0:
         x = X[0]
-        cv.text(x, 14, "見る人は増えた", 36, NAVY, True, "la", a)
-        cv.text(x, 62, "チェスの対局サイトの登録アカウント", 24, GRAY, False, "la", a)
+        cv.text(x, 14, "登録アカウントは増えた", 36, NAVY, True, "la", a)
+        cv.text(x, 62, "チェスの対局サイトの、累計の登録アカウント", 24, GRAY, False, "la", a)
         u = P(2, 1.0, 1.5)
         base = 540
         cv.rect(x + 60, base - 48, x + 200, base, fill=GRAY, a=a)
@@ -426,26 +419,27 @@ def fig_4(t, S):
         v = 3400 + (25000 - 3400) * u
         cv.text(x + 360, base - hh - 10, f"{v / 10000:.1f}億".replace(".0億", "億") if u < 1 else "2億5,000万超", 30, BLUE, True, "ms", a)
         cv.text(x + 360, base + 12, "2026年初め", 26, INK, True, "ma", a)
-        cv.text(x, 596, "※ 毎日遊ぶ人の数ではない", 24, GRAY, False, "la", A(3))
+        cv.text(x, 580, "※ 見る人や、毎日遊ぶ人の数ではない", 22, GRAY, False, "la", A(3))
+        cv.text(x, 608, "※ 増えた理由は、AI だけではない", 22, GRAY, False, "la", A(3))
     # ② 人間の手が良くなった
     a = A(4)
     if a > 0:
         x = X[1]
         cv.text(x, 14, "人間の手が良くなった", 36, NAVY, True, "la", a)
-        cv.text(x, 62, "プロの囲碁の手の質（AI で測った平均）", 24, GRAY, False, "la", a)
-        gx0, gx1, gy0, gy1 = x + 20, x + W3 - 30, 520, 150
-        cv.line([(gx0, gy1 - 10), (gx0, gy0), (gx1, gy0)], INK, 4, a)
+        cv.text(x, 62, "プロの囲碁の手（AI で測った平均）", 24, GRAY, False, "la", a)
         u = P(5, 0.5, 1.5) if S is not None else 1
-        xs = lambda yr: gx0 + (yr - 2000) / (2021 - 2000) * (gx1 - gx0)
-        f = lambda yr: 0.25 + 0.03 * math.sin(yr * 1.9) + 0.02 * math.sin(yr * 0.77) + (0.55 * (1 - math.exp(-(yr - 2016) / 2.2)) if yr > 2016 else 0)
-        end = 2000 + 21 * u
-        pts = [(xs(2000 + (end - 2000) * i / 140), gy0 - f(2000 + (end - 2000) * i / 140) * (gy0 - gy1)) for i in range(141)]
-        cv.line(pts, RED, 6, a)
-        cv.dash(xs(2016), gy1, xs(2016), gy0, GRAY, 3, a)
-        cv.text(xs(2016) - 10, gy1 + 4, "2016 AlphaGo", 24, GRAY, True, "ra", a)
-        cv.text(gx0, gy0 + 12, "2000", 22, GRAY, False, "la", a)
-        cv.text(gx1, gy0 + 12, "2021", 22, GRAY, False, "ra", a)
-        cv.text(x, 572, "1950〜2021年の 580万手以上を分析（模式図）", 24, GRAY, False, "la", A(5))
+        base = 480                                   # 前と後の 2 つの段。目盛りは付けない（実測の線に見せない）
+        cv.line([(x + 10, base), (x + W3 - 30, base)], INK, 4, a)
+        cv.rect(x + 50, base - 120, x + 220, base, fill=GRAY, a=a)
+        cv.text(x + 135, base + 14, "アルファ碁の前", 26, INK, True, "ma", a)
+        cv.rect(x + 290, base - 120 - 150 * u, x + 460, base, fill=RED, a=a)
+        cv.text(x + 375, base + 14, "あと（2016年〜）", 26, INK, True, "ma", a)
+        cv.text(x + 375, base - 346, "手の質と新しさが", 26, RED, True, "ma", a * ease((u - 0.7) / 0.3))
+        cv.text(x + 375, base - 312, "上がった", 26, RED, True, "ma", a * ease((u - 0.7) / 0.3))
+        a5 = A(5)
+        cv.text(x, 548, "1950〜2021年の 580万手以上を AI で評価した研究", 22, GRAY, False, "la", a5)
+        cv.text(x, 578, "段の高さは模式（目盛りは無い）", 22, GRAY, False, "la", a5)
+        cv.text(x, 608, "観察による研究で、因果は確かめられていない", 22, GRAY, False, "la", a5)
     # ③ 藤井聡太
     a = A(6)
     if a > 0:
@@ -742,9 +736,8 @@ def _surface(T, S, nz_u, a_lab):
     nz = int(np.sum(ZEROS < 45) * nz_u)
     if nz:
         ax.scatter(np.full(nz, 0.5), ZEROS[:nz], np.full(nz, 1.64), color=C(RED), s=70, depthshade=False)
-    ax.text(0.66, -1.5, -0.9, "実部 = 1/2 の線", fontsize=19, color=C(RED), ha="left", va="center", fontweight="bold")
     if a_lab > 0:
-        ax.text(0.5, 26, 2.45, "零点（●）は、どれも 1/2 の線の上で尖る", fontsize=20, color=C(RED, a_lab), ha="center", va="center", fontweight="bold")
+        ax.text(0.5, 26, 2.45, "零点（●）は、どれも実部 1/2 の線の上にある", fontsize=20, color=C(RED, a_lab), ha="center", va="center", fontweight="bold")
     ax.set_xlim(0, 1); ax.set_ylim(0.5, 45); ax.set_zlim(-0.9, 1.7)
     az = -28 if S is None else -28 + 10 * math.sin(T * 0.1)
     ax.view_init(30, az)
@@ -764,7 +757,7 @@ def fig_7(t, S):
     chip(cv, x1, 22, "解けず", 24, WHITE, GRAY, None, a, "r", h=44)
     u = P(3, 1.5, 0.8)
     a3 = A(3)
-    cv.text(x0, 46, "線の上にあると保証できる零点の割合", 22, GRAY, False, "la", a3)
+    cv.text(x0, 46, "線の上にある単純な零点の割合の、保証できる下限", 22, GRAY, False, "la", a3)
     cv.rect(x0, 78, x1 - 90, 106, fill=PALE, a=a3)
     cv.rect(x0, 78, x0 + (x1 - 90 - x0) * (0.42 + 0.25 * u), 106, fill=GRAY, a=a3)
     cv.text(x1, 92, f"{42 + round(25 * u)}%", 30, NAVY, True, "rm", a3)
@@ -772,7 +765,7 @@ def fig_7(t, S):
     cv.text(x0, 128, "10〜11月：専門家 ＋ Claude、6週間", 30, NAVY, True, "la", a)
     a5 = A(5)
     u5 = P(5, 0.6, 0.6)
-    cv.text(x0, 184, "機械の検証（Lean）", 28, BLUE, True, "la", a5)
+    cv.text(x0, 184, "形式証明（Lean）。機械の検査を通った", 28, BLUE, True, "la", a5)
     cv.rect(x0, 224, x1, 284, fill=PALE, a=a5)
     cv.rect(x0, 224, x0 + (x1 - x0) * u5, 284, fill=BLUE, a=a5)
     cv.text(x0 + 16, 254, f"約 {round(1740 * u5):,}万行", 32, WHITE if u5 > 0.3 else BLUE, True, "lm", a5)
@@ -781,25 +774,33 @@ def fig_7(t, S):
     cv.text(x0, 296, "翌日、Lean と Mathlib の団体が「正しい」と声明", 24, BLUE, True, "la", a6)
     a7 = A(7)
     cv.text(x0, 344, "同じ日：AI を使わない別の草稿、940ページ・約12年", 24, GRAY, False, "la", a7)
-    cv.text(x1, 344, "", 24, GRAY, False, "ra", A(8))
     chip(cv, x0, 396, "未完成の部分が残る", 22, GRAY, WHITE, GRAY, A(8), h=40)
     a9 = A(9)
-    cv.text(x0, 436, "人間が、最初から最後まで読み通した", 28, RED, True, "la", a9)
-    cv.rect(x0, 476, x1, 536, fill=PALE, outline=RED, w=3, a=a9)
-    cv.text(x0 + 16, 506, "0人（公開の時点）", 32, RED, True, "lm", a9)
-    a10 = A(10)
-    cv.text(x0, 556, "クレイ研究所の賞金：まだ", 26, NAVY, True, "la", a10)
-    cv.text(x0, 592, "（決められた媒体に載ってから 2年以上、など）", 22, GRAY, False, "la", A(11))
+    cv.text(x0, 430, "人間が、最初から最後まで読み通した", 28, RED, True, "la", a9)
+    cv.rect(x0, 468, x1, 520, fill=PALE, outline=RED, w=3, a=a9)
+    cv.text(x0 + 16, 494, "0人（公開の時点）", 32, RED, True, "lm", a9)
+    a55 = A(10, "縮め")
+    cv.text(x0, 532, "11月25日：約7.6万行に縮めた版を公開", 22, BLUE, True, "la", a55)
+    cv.text(x0, 558, "11月26日：その版が、6種の検査器を通過", 22, BLUE, True, "la", a55)
+    a10 = A(10, "クレイ")
+    cv.text(x0, 594, "クレイ研究所の賞金：まだ", 26, NAVY, True, "la", a10)
+    cv.text(x0 + tw("クレイ研究所の賞金：まだ", 26, True) + 10, 598, "（掲載から 2年以上、など）", 20, GRAY, False, "la", A(11))
     arr = cv.out()
     a12 = A(12)
     nz_u = 1.0 if S is None else ease((T - S.ls(1) - 0.5) / 5.0)
     a_lab = 1.0 if S is None else ease((T - S.ls(1) - 2.5) / 0.6)
     arr[0:640, 0:980] = _surface(T, S, nz_u, a_lab)
+    im = Image.fromarray(arr)                       # 面が何の値かを書く（模式図ではなく、計算した値）
+    d = ImageDraw.Draw(im)
+    d.text((20, 84), r"面の高さは $-\log_{10}|\zeta(s)|$（mpmath で計算した値）", font=font(20), fill=GRAY)
+    d.text((20, 112), "ζ(s) が 0 になる点（零点）で、鋭く尖る", font=font(20), fill=GRAY)
+    d.text((16, 606), "実部 = 1/2 の線", font=font(22, True), fill=RED)
+    arr = np.asarray(im).copy()
     if a12 > 0:
         im = Image.fromarray(arr)
         d = ImageDraw.Draw(im)
         col = mix(PAPER, RED, a12)
-        d.line([(1646, 254), (1664, 254), (1664, 506), (1646, 506)], fill=col, width=6)
+        d.line([(1646, 254), (1664, 254), (1664, 494), (1646, 494)], fill=col, width=6)
         for i, ch in enumerate("隔たり"):
             d.text((1704, 330 + i * 50), ch, font=font(42, True), fill=col, anchor="mm")
         arr = np.asarray(im).copy()
@@ -807,7 +808,7 @@ def fig_7(t, S):
 
 
 # ================================================================ 8 数学者の不安
-BARS8 = [(3, 90, "AI は、数学者の仕事を脅かす", "「少なくとも中くらいには」と答えた人。英国の大学の数学者 262人", RED),
+BARS8 = [(3, 90, "AI は、数学者の仕事を脅かす", "「今後5年に、少なくとも中くらいには」と予想した人。答えた 262人のうち", RED),
          (4, 62, "研究者への道が遠のいた", "学生への問い（答えた 50人）", RED),
          (5, 59, "5年以内に、研究職が減る", "教員", RED)]
 
@@ -816,7 +817,7 @@ def fig_8(t, S):
     A, P, T = timing(t, S)
     cv = Cv()
     a = A(2)
-    cv.text(20, 6, "英国の大学の数学者へのアンケート（2026年10月）", 30, NAVY, True, "la", a)
+    cv.text(20, 6, "英国の財団 Martingale による、大学の数学者へのアンケート（2026年10月）", 30, NAVY, True, "la", a)
     y = 70
     for ln, v, lab, src, col in BARS8:
         a = A(ln)
@@ -954,17 +955,16 @@ def fig_10(t, S):
         x = 420 + SX10[i] * 900 + (sx - (420 + SX10[i] * 900)) * ease(u)
         y = 20 + (sy - 20) * u * u
         page_icon(cv, x - 9, y - 11, 18, 22, mix(WHITE, RED, 0.25), lines=2)
-    cv.text(40, 300, "作られた証明", 28, RED, True, "la")
-    cv.text(40, 344, f"{made * 250:,}", 64, RED, True, "la")
+    cv.text(40, 300, "作られた証明", 34, RED, True, "la")
+    cv.text(40, 350, "積もっていく", 26, RED, False, "la")
     a2 = A(2)
     cv.line([(905, 466), (1010, 466)], NAVY, 4, a2)
     cv.text(1022, 446, "人間の理解", 34, NAVY, True, "lm", a2)
     cv.text(1022, 492, "何を問うべきかを選ぶ目", 28, NAVY, True, "lm", a2)
     chip(cv, 1022, 548, "ここが足りなくなる", 28, WHITE, RED, None, a2, h=54)
-    cv.text(1300, 300, "理解された証明", 28, BLUE, True, "la")
-    cv.text(1300, 344, f"{passed * 250:,}", 64, BLUE, True, "la")
-    cv.text(871, 520, "", 20, GRAY)
-    cv.text(40, 600, "数は模式図", 22, GRAY, False, "la")
+    cv.text(1300, 300, "人が理解できた証明", 34, BLUE, True, "la")
+    cv.text(1300, 350, "少しずつしか通らない", 26, BLUE, False, "la")
+    cv.text(40, 600, "模式図（紙の数や割合は、測った値ではない）", 22, GRAY, False, "la")
     return cv.out()
 
 
@@ -1045,6 +1045,57 @@ def fig_11(t, S):
 
 
 # ================================================================ 12 化学・生物
+def _fold12():
+    """折りたたまれた鎖の模式図の道筋。[(x, y, 種類)]。種類は L（つなぎ）・H（らせん）・E（板）。弧の長さで等間隔に取り直す"""
+    raw = []
+
+    def bez(p0, p1, p2, p3, k, n=24):
+        for j in range(n):
+            u = j / n
+            raw.append(tuple((1 - u) ** 3 * a + 3 * (1 - u) ** 2 * u * b + 3 * (1 - u) * u * u * c + u ** 3 * d
+                             for a, b, c, d in zip(p0, p1, p2, p3)) + (k,))
+
+    def helix(p0, p1, turns, r, n=120):
+        dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+        L = math.hypot(dx, dy)
+        ux, uy = dx / L, dy / L
+        for j in range(n):
+            u = j / n
+            th = u * turns * 2 * math.pi
+            raw.append((p0[0] + dx * u + r * 0.45 * math.cos(th) * ux - r * math.sin(th) * uy,
+                        p0[1] + dy * u + r * 0.45 * math.cos(th) * uy + r * math.sin(th) * ux, "H"))
+
+    def seg(p0, p1, k, n=30):
+        for j in range(n):
+            raw.append((p0[0] + (p1[0] - p0[0]) * j / n, p0[1] + (p1[1] - p0[1]) * j / n, k))
+
+    bez((20, 330), (24, 290), (30, 262), (48, 246), "L")
+    helix((54, 240), (250, 132), 4.5, 26)                      # らせん 1
+    bez((256, 128), (300, 104), (350, 104), (372, 128), "L")
+    seg((374, 132), (350, 320), "E")                           # 板 1（下へ）
+    bez((349, 326), (352, 366), (410, 366), (413, 326), "L")
+    seg((414, 320), (438, 132), "E")                           # 板 2（上へ。逆向きに並ぶ）
+    bez((440, 126), (452, 100), (496, 104), (500, 140), "L")
+    seg((500, 146), (476, 320), "E")                           # 板 3
+    bez((474, 326), (440, 372), (300, 372), (270, 330), "L")
+    helix((262, 322), (110, 322), 2.5, 22)                     # らせん 2
+    raw.append((96, 322, "L"))
+    d = [0.0]
+    for (x0, y0, _), (x1, y1, _) in zip(raw, raw[1:]):
+        d.append(d[-1] + math.hypot(x1 - x0, y1 - y0))
+    n, out, j = 150, [], 0
+    for i in range(n):
+        tgt = d[-1] * i / (n - 1)
+        while j < len(d) - 2 and d[j + 1] < tgt:
+            j += 1
+        u = (tgt - d[j]) / max(d[j + 1] - d[j], 1e-9)
+        out.append((raw[j][0] + (raw[j + 1][0] - raw[j][0]) * u, raw[j][1] + (raw[j + 1][1] - raw[j][1]) * u, raw[j][2]))
+    return out
+
+
+FOLD12 = _fold12()
+
+
 def fig_12(t, S):
     A, P, T = timing(t, S)
     cv = Cv()
@@ -1058,17 +1109,25 @@ def fig_12(t, S):
         x = X[0]
         cv.text(x, 14, "AlphaFold：たんぱく質の形", 34, NAVY, True, "la", a)
         u = 1.0 if S is None else ease((T - S.ls(2) - 0.8) / 3.5)
-        n = 44
+        n = len(FOLD12)
         pts = []
-        for i in range(n):
-            ax_, ay_ = x + 20 + i * 11, 250 + 26 * math.sin(i * 0.5)
-            th = i * 0.72
-            bx_, by_ = x + 90 + i * 7.6 + 36 * math.cos(th), 240 + 66 * math.sin(th)
-            pts.append((ax_ + (bx_ - ax_) * u, ay_ + (by_ - ay_) * u))
+        for i, (bx_, by_, _) in enumerate(FOLD12):
+            ax_, ay_ = x + 14 + i * 500 / n, 230 + 22 * math.sin(i * 0.35)     # 伸びた鎖
+            pts.append((ax_ + (x + bx_ - ax_) * u, ay_ + (by_ - ay_) * u))
+        org = (0xE0, 0x7B, 0x24)
         for i in range(n - 1):
-            cv.line([pts[i], pts[i + 1]], mix(BLUE, (0xE0, 0x7B, 0x24), i / n), 9, a)
-        for i in range(0, n, 3):
-            cv.circ(pts[i][0], pts[i][1], 8, fill=mix(BLUE, (0xE0, 0x7B, 0x24), i / n), outline=WHITE, w=2, a=a)
+            wide = FOLD12[i][2] == "E" and u > 0.85                             # 板（βシート）は太い帯
+            cv.line([pts[i], pts[i + 1]], mix(BLUE, org, i / n), 20 if wide else 9, a)
+        for i in range(n - 1):
+            if FOLD12[i][2] == "E" and FOLD12[i + 1][2] != "E" and u > 0.85:    # 板の先に矢じり
+                (qx, qy), (rx_, ry_) = pts[i - 3], pts[i]
+                g = math.atan2(ry_ - qy, rx_ - qx)
+                cv.poly([(rx_ + 26 * math.cos(g), ry_ + 26 * math.sin(g)), (rx_ - 20 * math.sin(g), ry_ + 20 * math.cos(g)),
+                         (rx_ + 20 * math.sin(g), ry_ - 20 * math.cos(g))], fill=mix(BLUE, org, i / n), a=a)
+        ah = a * ease((u - 0.85) / 0.15)
+        cv.text(x + 150, 84, "らせん", 22, GRAY, True, "ma", ah)
+        cv.text(x + 420, 84, "板", 22, GRAY, True, "ma", ah)
+        cv.text(x, 366, "折りたたまれた鎖の模式図（実在のたんぱく質の形ではない）", 20, GRAY, False, "la", a)
         cnt = 2.0 if S is None else 2.0 * ease((T - S.ls(2) - 1.5) / 2.5)
         cv.text(x, 400, ("2億を超える" if cnt >= 2 else f"{cnt:.1f}億"), 46, BLUE, True, "la", a)
         cv.text(x, 460, "形の「予測」を公開", 28, INK, True, "la", a)
@@ -1137,12 +1196,13 @@ def fig_13(t, S):
                  (e[0] - 12 * math.cos(a1), e[1] - 12 * math.sin(a1))], fill=BLUE, a=a)
     for i, name in enumerate(steps):
         px, py = cx + R * math.cos(ang[i]), cy + R * math.sin(ang[i])
-        chip(cv, px, py, name, 28, WHITE, BLUE, None, a, "m", h=60)
+        chip(cv, px, py, name, 28, WHITE, GREEN if name == "実験する" else BLUE, None, a, "m", h=60)
     robot(cv, cx, cy + 60, 120, RED, a)
     if S is not None and a > 0:
         ph = tm * 1.4
         cv.circ(cx + R * math.cos(ph), cy + R * math.sin(ph), 12, fill=GOLD, outline=WHITE, w=3, a=a)
-    cv.text(cx, 540, "AI に回させる", 30, RED, True, "ma", a)
+    cv.text(cx, 528, "AI に回させる", 30, RED, True, "ma", a)
+    cv.text(cx, 574, "緑の「実験する」は、人が手を動かす", 22, GREEN, True, "ma", a)
     a = A(2)
     if a > 0:
         cv.rect(600, 30, 1140, 290, fill=WHITE, outline=NAVY, w=4, r=18, a=a)
@@ -1212,7 +1272,7 @@ def fig_14(t, S):
         cv.text(x - 38 if left else x + 38, yy(vy) - 20 if why else yy(vy), name, 30, col, True, "rm" if left else "lm")
         if why:
             cv.text(x - 38 if left else x + 38, yy(vy) + 18, why, 22, GRAY, False, "rm" if left else "lm", min(1, u * 1.2))
-    cv.text(px1, py0 + 8, "分け方と印の位置は、この動画の見立て", 20, GRAY, False, "ra")
+    cv.text(px1, py0 + 6, "※ 3つの段の分け方と、印の位置は、この動画の見立て（測った値ではない）", 24, NAVY, True, "ra")
     return cv.out()
 
 
@@ -1236,7 +1296,12 @@ def fig_14b(t, S):
     _ladder(cv, lx, 30, 620, [y for _, y, _ in up], WOOD, a)
     gone = A(3, "AI", 1.6)
     cv.text(lx, 2, "数学者が育つ梯子", 26, GRAY, True, "ma", a)
-    cv.text(700, 606, "出典：Martingale Foundation の報告書（2026）、日本学術会議の資料", 20, GRAY, False, "la", a)
+    cv.text(lx + 116, 46, "その中で育つ力（順不同）", 22, GRAY, True, "la", a)
+    cv.text(lx + 116, 296, "訓練の作業（順不同）", 22, GRAY, True, "la", a)
+    cv.text(1722, 4, "出典をもとにした、この動画の整理。出典：Martingale Foundation の報告書（2026）、日本学術会議の資料", 18, GRAY, False, "ra", a)
+    if gone > 0:
+        cv.dash(lx + 116, 606, lx + 176, 606, mix(PAPER, RED, 0.55), 6, gone, 16, 12)
+        cv.text(lx + 190, 606, "破線：AI が数時間でできるようになりつつある作業", 22, mix(PAPER, RED, 0.8), True, "lm", gone)
     for i, (name, y, key) in enumerate(up):
         hi = 0.0 if S is None else A(4, key, 0.3) * (1 - ease((T - S.le(4)) / 0.5))
         cv.text(lx + 116, y, name, 32, mix(NAVY, BLUE, hi), True, "lm", a)
@@ -1261,16 +1326,17 @@ def fig_14b(t, S):
     if rb > 0:
         for i, (_, y, _) in enumerate(low):
             cv.line([(lx - 90, y - 36), (lx + 90, y - 36)], GREEN, 10, rb)
-        chip(cv, 700, 470, "理解を競い、示す場", 30, WHITE, GREEN, None, rb, h=60)
-        cv.text(700, 520, "を、新しい段として作る", 26, GREEN, True, "la", rb)
+        chip(cv, 790, 462, "理解を競い、示す場", 30, WHITE, GREEN, None, rb, h=60)
+        cv.text(790, 506, "を、新しい段として作る", 26, GREEN, True, "la", rb)
     a5 = A(5)
     if a5 > 0:
         bx_ = 880
         cv.text(bx_, 60, "89%", 120, RED, True, "la", a5)
-        cv.text(bx_, 210, "の学生が、", 30, NAVY, True, "la", a5)
+        cv.text(bx_, 210, "答えた修士・博士課程の学生のうち", 26, NAVY, True, "la", a5)
         cv.text(bx_, 254, "「AI を使うと、数学者として", 30, NAVY, True, "la", a5)
         cv.text(bx_, 298, "　育つ力が弱まりうる」", 30, NAVY, True, "la", a5)
-        cv.text(bx_, 350, "英国の調査（2026年10月）", 22, GRAY, False, "la", a5)
+        cv.text(bx_, 350, "英国の財団 Martingale の調査（2026年10月）", 20, GRAY, False, "la", a5)
+        cv.text(bx_, 378, "答えたい人が答えた調査", 20, GRAY, False, "la", a5)
     a6 = A(6)
     if a6 > 0:
         rx = 1440
@@ -1324,8 +1390,8 @@ def fig_15(t, S):
         person(cv, 480, 610, 140, NAVY, a)
         for i in range(10):
             person(cv, 640 + i * 62, 618, 70, mix(PAPER, GRAY, 0.7), a)
-        cv.text(640, 452, "人は、AI どうしの対局より、", 30, INK, True, "la", a)
-        cv.text(640, 496, "人間どうしの対局を見続けている", 30, INK, True, "la", a)
+        cv.text(640, 452, "AI が人間を越えたあとも、", 30, INK, True, "la", a)
+        cv.text(640, 496, "人は、人間どうしの対局を見続けている", 30, INK, True, "la", a)
         a6 = A(6)
         robot(cv, 1400, 610, 110, mix(PAPER, RED, 0.6), a6)
         cv.text(1400, 462, "答えを知る機械", 24, RED, True, "ma", a6)
