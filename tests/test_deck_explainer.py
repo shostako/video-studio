@@ -458,6 +458,9 @@ def test_review_gate_and_settle(tmp_path):
     assert r.returncode != 0 and "--note" in r.stderr                      # 理由なしでは受け入れない
     r = _review(["codex", str(w), "--only-changed", "--no-images"], env)
     assert r.returncode == 0 and "確かめは済んでいる" in r.stdout
+    p2 = (w / "review/run-02/prompt.md").read_text(encoding="utf-8")       # 前の回の指摘と扱いを、次の回の依頼文に載せる
+    assert "## 前の回までの指摘" in p2 and "- #1 L2 [誤り] 年が違う → 扱い: 文案どおりに直した" in p2
+    assert "前の回までの指摘" not in prompt                                 # 1 回目には無い
     assert "台本の行: 2。" in (w / "review/run-02/prompt.md").read_text(encoding="utf-8")
     import review
     assert review.problem(str(w)) is None                                  # 止まり所が開く
