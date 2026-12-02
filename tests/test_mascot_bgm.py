@@ -127,3 +127,25 @@ def test_bgm_keeps_playing_after_narration_ends(tmp_path):
                              capture_output=True, text=True).stdout)
     assert d > 9.5                                                           # 音が動画の終わりまである
     assert bgm.loudness(str(out), ss=6, t=2)[0] > -60                        # ナレーションが終わったあとも BGM が鳴っている
+
+
+def test_to_stereo_downmixes_instead_of_dropping_channels():
+    assert bgm.to_stereo(1) == "pan=stereo|c0=c0|c1=c0"                     # モノラルは左右に同じ音
+    assert "pan=" not in bgm.to_stereo(6) and "stereo" in bgm.to_stereo(6)   # 5.1 は混ぜてまとめる（先頭 2 つだけを取らない）
+    assert bgm.to_stereo(6) in ";".join(bgm.mix_graph(ch=6))
+
+
+@needs_ffmpeg
+def test_center_channel_narration_survives(tmp_path):
+    """5.1 の真ん中だけに声がある動画でも、声が落ちない"""
+    v, m, out = tmp_path / "v.mp4", tmp_path / "m.wav", tmp_path / "o.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=320x180:r=10:d=6",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
+                    "-filter_complex", "[1:a]pan=5.1|FC=c0[a]", "-map", "0:v", "-map", "[a]",   # 真ん中（FC）だけに音
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(v)], check=True)
+    _tone(m, 220, 10, stereo=True)
+    assert bgm.channels(str(v)) == 6
+    assert bgm.main([str(v), str(m), "--out", str(out), "--level", "-30", "--no-carve"]) == 0
+    info = json.load(open(tmp_path / "o.bgm.json", encoding="utf-8"))
+    assert info["narration_lufs"] > -40                                       # 声を測れている
+    assert abs(info["mix_lufs"] - info["narration_lufs"]) < 1.0              # 重ねたあとにも声が残っている（BGM は 30 低い）

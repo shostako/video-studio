@@ -104,11 +104,17 @@ def music_graph(n, xf, need, gain_db, fade_in, fade_out, carve=True, skip=0.0, f
     return f
 
 
-def mix_graph(duck=0.0, narr="0:a", bgm="bgm", out="a"):
+def to_stereo(ch):
+    """ナレーションを左右 2 つの音にするフィルタ。モノラルは左右に同じ音、5.1 などは決まった混ぜ方で左右にまとめる
+    （先頭の 2 つだけを取ると、真ん中の声が落ちる）。大きさを測るときも、重ねるときも、これを通す"""
+    return "pan=stereo|c0=c0|c1=c0" if ch < 2 else "aformat=channel_layouts=stereo"
+
+
+def mix_graph(duck=0.0, narr="0:a", bgm="bgm", out="a", ch=1):
     """ナレーション（大きさは変えない。モノラルなら左右に同じ音）と BGM を重ねる。
     長さは BGM（動画の長さに切ってある）で決める。ナレーションの音が動画より先に終わる動画（vm layout --full など）でも、
     終わりの絵の間 BGM が流れて消えていくように、ナレーションの後ろを無音で伸ばす"""
-    f = [f"[{narr}]aresample=48000,aformat=sample_fmts=fltp,pan=stereo|c0=c0|c1={{c1}},apad[na]"]
+    f = [f"[{narr}]aresample=48000,aformat=sample_fmts=fltp,{to_stereo(ch)},apad[na]"]
     if duck > 0:
         ratio = max(2, round(10 ** (duck / 20) * 2))
         f += ["[na]asplit=2[na1][key]", f"[{bgm}][key]sidechaincompress=threshold=0.03:ratio={ratio}:attack=30:release=600[bd]",
@@ -128,14 +134,13 @@ def channels(path):
 
 def _graph(video, n, xf, need, gain, a, skip, ss=None):
     f = music_graph(n, xf, need, gain, a.fade_in, a.fade_out, not a.no_carve, skip)
-    c1 = "c1" if channels(video) >= 2 else "c0"
-    return ";".join(f + [x.replace("{c1}", c1) for x in mix_graph(a.duck)])
+    return ";".join(f + mix_graph(a.duck, ch=channels(video)))
 
 
 def narration_loudness(video):
     """ナレーションの大きさ。重ねたあとの形（モノラルなら左右に同じ音を出した形）で測る。
     モノラルのまま測ると、左右に出したあとより約 3 低く出て、BGM がその分だけ小さくなる"""
-    return loudness(video, filt="pan=stereo|c0=c0|c1=c0" if channels(video) < 2 else None)
+    return loudness(video, filt=to_stereo(channels(video)))
 
 
 def music_loudness(music, skip, total):
@@ -215,8 +220,7 @@ def cmd_compare(a):
                 gain = music_gain(narr_i, mus_i, lv)
                 seg = os.path.join(tmp, f"seg{k:02d}.wav")
                 g = music_graph(n, xf, ln, gain, 0.5, 0.8, not a.no_carve, a.skip)
-                c1 = "c1" if channels(video) >= 2 else "c0"
-                g += [x.replace("{c1}", c1) for x in mix_graph(a.duck)]
+                g += mix_graph(a.duck, ch=channels(video))
                 cmd = ["ffmpeg", "-v", "error", "-y", "-ss", f"{ss:.3f}", "-t", f"{ln:.3f}", "-i", video] + sum((["-i", music] for _ in range(n)), [])
                 r = run(cmd + ["-filter_complex", ";".join(g), "-map", "[a]", "-ar", "48000", "-ac", "2", seg])
                 if r.returncode:
