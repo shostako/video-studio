@@ -158,6 +158,21 @@ def scene_pages(pages_dir):
     return [str(x) for x in json.load(open(p, encoding="utf-8"))] if p and os.path.exists(p) else None
 
 
+def names_for(d, st, pages_dir=None):
+    """場面の名前の表を引く。
+    書き出すページの置き場が渡されたら、そこの pages.json だけを見る（書き出しと同じ。無ければ場面の名前＝ページの番号）。
+    渡されないとき（settle・status・絵を見せない確かめ）は、前に確かめに使った置き場 → 資料の隣（build が書く所）→ 作業フォルダ、の順に探す。
+    置き場の pages.json は資料の隣の物の写しなので、ふつうは同じ表に行き着く。置き場に写し忘れると、書き出しの止まり所で行が未確認になる"""
+    if pages_dir:
+        return scene_pages(pages_dir)
+    deck = st.get("deck")
+    for c in (st.get("pages_dir"), os.path.dirname(deck) if deck else None, d):
+        names = scene_pages(c)
+        if names:
+            return names
+    return None
+
+
 def line_pages(scenes, names, npages, nlines):
     """行ごとの、見せるページの番号（引けなければ None）。引き方は書き出し（dvlib.page_no）と同じ:
     pages.json に名前があればその番号、無ければ名前が数字ならその番号"""
@@ -302,7 +317,7 @@ def check(d, st=None, pages_dir=None):
     pages, lines, scenes, src, notes, lost = _inputs(d, st)
     r = {"skip": st.get("skip"), "notes": notes, "lost": lost,
          "lines": [i for i, h in enumerate(line_hashes(lines, scenes, _export_fps(pages, pages_dir),
-                                                       scene_pages(pages_dir or st.get("pages_dir"))), 1) if h not in st["lines"]],
+                                                       names_for(d, st, pages_dir)), 1) if h not in st["lines"]],
          "pages": [p["n"] for p in pages or [] if page_hash(p) not in st["pages"]],
          "open": [f for f in st["findings"] if f["state"] == "open"],
          "nosrc": missing_numbers(pages or [], lines, src) if src is not None else [],
@@ -602,7 +617,7 @@ def cmd_codex(a):
             return 0
     nosrc = r["nosrc"]
     _print_nosrc(nosrc)
-    lpages = line_pages(scenes, scene_pages(st.get("pages_dir")), len(pages or []), len(lines))
+    lpages = line_pages(scenes, names_for(d, st), len(pages or []), len(lines))
     page_nums = (targets[1] if targets else [p["n"] for p in pages or []]) if a.pages else []
     if a.pages and targets:                          # 変わった行と組むページの絵も見せる（行とページの組み合わせを確かめさせる）
         page_nums = sorted(set(page_nums) | {lpages[i - 1] for i in targets[0] if lpages[i - 1]})
@@ -627,7 +642,7 @@ def cmd_codex(a):
     # 記録: 今回渡した行とページを「確かめた」にし、指摘を足す
     tl = set(targets[0]) if targets else set(range(1, len(lines) + 1))
     tp = set(targets[1]) if targets else {p["n"] for p in pages or []}
-    for i, h in enumerate(line_hashes(lines, scenes, deck_fps(pages), scene_pages(st.get("pages_dir"))), 1):
+    for i, h in enumerate(line_hashes(lines, scenes, deck_fps(pages), names_for(d, st)), 1):
         if i in tl:
             st["lines"][h] = n
     for p in pages or []:
@@ -726,7 +741,7 @@ def cmd_settle(a):
     for i in ids:
         by_id[i].update(state="settled", note=a.note.strip(), at=_now())
     for i in ln:
-        st["lines"][line_hashes(lines, scenes, deck_fps(pages), scene_pages(st.get("pages_dir")))[i - 1]] = "settle"
+        st["lines"][line_hashes(lines, scenes, deck_fps(pages), names_for(a.dir, st))[i - 1]] = "settle"
         st["accepted"].append({"where": f"L{i}", "text": lines[i - 1], "note": a.note.strip(), "at": _now()})
     for i in pn:
         st["pages"][page_hash(pages[i - 1])] = "settle"
