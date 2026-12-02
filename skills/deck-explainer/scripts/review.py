@@ -4,7 +4,8 @@
   sources <フォルダ>             資料と台本に出てくる数字が、出典の控え（sources.md）にあるかを照らす（無い数字があれば終了コード 3）
   codex   <フォルダ>             Codex（ウェブ検索つき・読むだけ）に、事実・出典・図・話の流れを確かめさせる
   status  <フォルダ>             確かめていない行とページ、閉じていない指摘、控えに無い数字を出す（あれば終了コード 3）
-  settle  <フォルダ> [番号 ...]  指摘を閉じる。直した行を確かめ直さずに受け入れるなら --lines 12,13 / --pages 4。--note は必須
+  settle  <フォルダ> [番号 ...]  指摘を閉じる。直した行を確かめ直さずに受け入れるなら --lines 12,13 / --pages 4
+                                 （出典の控えの誤字や書式の直しは --sources）。--note は必須
   skip    <フォルダ> "理由"      確かめを省く理由を残す（--undo で取り消す）
 
 <フォルダ> は動画の作業フォルダ（config.json の voice.lines が台本）。資料だけを確かめるなら、どのフォルダでもよい。
@@ -67,10 +68,12 @@ def _shape_items(shapes):
     """箱を (上, 左, 種類, 名前, 字の大きさ, 中身) にする。種類は text / table / pic（中身は絵と置き方の指紋）/
     vec（字の無い図形・線・矢印。中身は形と位置と向きの指紋。矢印の向きを変えただけでもページが変わったと分かる）"""
     for sh in shapes:
-        if sh.shape_type == 6:                       # グループ
+        name, top, left = sh.name or "", sh.top or 0, sh.left or 0
+        if sh.shape_type == 6:                       # グループ。回転や反転はグループの側に付くので、その置き方も指紋に入れる
+            from lxml import etree
+            yield top, left, "vec", name, 0, hashlib.sha1(etree.tostring(sh._element.grpSpPr)).hexdigest()[:12]
             yield from _shape_items(sh.shapes)
             continue
-        name, top, left = sh.name or "", sh.top or 0, sh.left or 0
         if getattr(sh, "has_table", False) and sh.has_table:
             rows = [" | ".join(c.text_frame.text.replace("\n", " ") for c in row.cells) for row in sh.table.rows]
             yield top, left, "table", name, 0, "\n".join(rows)
@@ -133,6 +136,11 @@ def _h(*parts):
 
 def line_hash(t):
     return _h(" ".join(t.split()))
+
+
+def source_lines(text):
+    """出典の控えの、空でない行（空白をそろえた形）"""
+    return [" ".join(ln.split()) for ln in (text or "").splitlines() if ln.strip()]
 
 
 def page_hash(pg):
@@ -199,7 +207,7 @@ def save(d, st):
 
 def _new():
     return {"version": 1, "deck": None, "sources": None, "script": None, "skip": None,
-            "lines": {}, "pages": {}, "findings": [], "runs": [], "accepted": []}
+            "lines": {}, "pages": {}, "srclines": {}, "findings": [], "runs": [], "accepted": []}
 
 
 def _now():
@@ -241,7 +249,9 @@ def check(d, st=None):
          "lines": [i for i, t in enumerate(lines, 1) if line_hash(t) not in st["lines"]],
          "pages": [p["n"] for p in pages or [] if page_hash(p) not in st["pages"]],
          "open": [f for f in st["findings"] if f["state"] == "open"],
-         "nosrc": missing_numbers(pages or [], lines, src) if src is not None else []}
+         "nosrc": missing_numbers(pages or [], lines, src) if src is not None else [],
+         # 確かめのあとで足した・変えた出典の控えの行。控えに数字を足すだけで照合を通せてしまうので、足した行も確かめさせる
+         "srcnew": [ln for ln in source_lines(src) if _h(ln) not in st.get("srclines", {})]}
     return r
 
 
@@ -266,12 +276,14 @@ def problem(d):
         parts.append(f"閉じていない指摘 {len(r['open'])} 件")
     if r["nosrc"]:
         parts.append(f"出典の控えに無い数字 {len(r['nosrc'])} 個")
+    if r["srcnew"]:
+        parts.append(f"確かめのあとで足した・変えた出典の控え {len(r['srcnew'])} 行")
     return ("事実の確認が済んでいない: " + "、".join(parts)) if parts else None
 
 
 # ---------- 依頼文 ----------
 
-def build_prompt(pages, lines, scenes, src, nosrc, targets, images, focus, today):
+def build_prompt(pages, lines, scenes, src, nosrc, targets, images, focus, today, srcnew=()):
     L = [f"# 依頼：解説資料と台本を、第三者として確かめる（今日は {today}）", "",
          "日本語で答える。ファイルは書き換えない（読むだけ）。ウェブ検索で、一次資料（論文・公式の発表・公式の文書）と"
          "信頼できる報道に当たって確かめる。あなたの知識より新しい出来事を含むので、日付のある事実は必ず検索する。",
@@ -290,6 +302,9 @@ def build_prompt(pages, lines, scenes, src, nosrc, targets, images, focus, today
         L += ["## 今回確かめる範囲",
               f"前に確かめたあとで変わった所だけを確かめる。台本の行: {_span(tl, 999) or 'なし'}。資料のページ: {_span(tp, 999) or 'なし'}。",
               "ほかの行とページは前に確かめてあり、文脈として載せている。指摘は、この範囲の物だけを書く。", ""]
+        if srcnew:
+            L += ["## 出典の控えの、前の確かめのあとで足した・変えた行（出典を開いて、その主張や数字を本当に支えているかを確かめる）"]
+            L += [f"- {ln}" for ln in srcnew] + [""]
     if focus:
         L += ["## 特に見てほしい所", focus.strip(), ""]
     L += ["## 答えの形",
@@ -478,8 +493,8 @@ def cmd_codex(a):
     targets = None
     if a.only_changed:
         targets = (r["lines"], r["pages"])
-        if not r["lines"] and not r["pages"]:
-            print("review: 前に確かめたあとで変わった行とページは無い")
+        if not r["lines"] and not r["pages"] and not r["srcnew"]:
+            print("review: 前に確かめたあとで変わった行・ページ・出典の控えは無い")
             return 0
     nosrc = r["nosrc"]
     _print_nosrc(nosrc)
@@ -491,7 +506,8 @@ def cmd_codex(a):
     focus = a.focus
     if focus and os.path.exists(focus):
         focus = open(focus, encoding="utf-8").read()
-    prompt = build_prompt(pages, lines, scenes, src, nosrc, targets, images, focus, datetime.date.today().isoformat())
+    prompt = build_prompt(pages, lines, scenes, src, nosrc, targets, images, focus, datetime.date.today().isoformat(),
+                          r["srcnew"] if targets else ())
     print(f"review: {n} 回目。台本 {len(targets[0]) if targets else len(lines)} 行、"
           f"資料 {len(targets[1]) if targets else len(pages or [])} ページ、絵 {len(images)} 枚を渡す（数分かかる）", flush=True)
     ans, who = run_reviewer(rundir, prompt, [p for _, p in images], a.timeout)
@@ -507,6 +523,8 @@ def cmd_codex(a):
     for p in pages or []:
         if p["n"] in tp:
             st["pages"][page_hash(p)] = n
+    for ln in source_lines(src):                     # 控えは毎回まるごと渡すので、今の行を全部「確かめた」にする
+        st.setdefault("srclines", {})[_h(ln)] = n
     nid = max([f["id"] for f in st["findings"]], default=0)
     new = []
     for f in ans["findings"]:
@@ -556,6 +574,8 @@ def cmd_status(a):
         print(f"    文案: {f['fix']}")
     if r["nosrc"]:
         _print_nosrc(r["nosrc"])
+    for ln in r["srcnew"][:8]:
+        print(f"控えの新しい行: {ln[:90]}")
     if st["runs"]:
         last = st["runs"][-1]
         print(f"最後の確かめ: {last['n']} 回目（{last['at']}、{last['by']}、絵 {last['images']} 枚）")
@@ -591,8 +611,8 @@ def cmd_settle(a):
     for i in pn:
         if not pages or not 1 <= i <= len(pages):
             sys.exit(f"review: 資料に {i} ページ目は無い（資料が見つからないか、番号が違う）")
-    if not ids and not ln and not pn:
-        sys.exit("review: 閉じる指摘の番号か、--lines / --pages を書く")
+    if not ids and not ln and not pn and not a.sources:
+        sys.exit("review: 閉じる指摘の番号か、--lines / --pages / --sources を書く")
     for i in ids:
         by_id[i].update(state="settled", note=a.note.strip(), at=_now())
     for i in ln:
@@ -601,6 +621,12 @@ def cmd_settle(a):
     for i in pn:
         st["pages"][page_hash(pages[i - 1])] = "settle"
         st["accepted"].append({"where": f"P{i}", "text": pages[i - 1]["title"], "note": a.note.strip(), "at": _now()})
+    if a.sources:                                    # 出典の控えの直し（誤字、書式）を、確かめ直さずに受け入れる
+        src = _inputs(a.dir, st)[3]
+        new = [x for x in source_lines(src) if _h(x) not in st.get("srclines", {})]
+        for x in new:
+            st.setdefault("srclines", {})[_h(x)] = "settle"
+            st["accepted"].append({"where": "出典の控え", "text": x, "note": a.note.strip(), "at": _now()})
     save(a.dir, st)
     print(f"review: 指摘 {len(ids)} 件を閉じ、行 {len(ln)}・ページ {len(pn)} を受け入れた")
     return cmd_status(a)
@@ -643,6 +669,7 @@ def main(argv):
             s.add_argument("ids", nargs="*")
             s.add_argument("--lines")
             s.add_argument("--pages")
+            s.add_argument("--sources", action="store_true")
             s.add_argument("--note")
         if name == "skip":
             s.add_argument("why", nargs="?")

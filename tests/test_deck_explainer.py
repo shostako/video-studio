@@ -583,3 +583,45 @@ def test_review_page_hash_sees_chart_values(tmp_path):
 
     a, a2, b = deck("a.pptx", 2.0), deck("a2.pptx", 2.0), deck("b.pptx", 3.0)
     assert review.page_hash(a) == review.page_hash(a2) != review.page_hash(b)
+
+
+def test_review_page_hash_sees_group_rotation(tmp_path):
+    """グループごと回した図（回転はグループの側に付く）でも、ページは変わったと見る"""
+    import review
+    from pptx.util import Inches
+
+    def deck(name, rot):
+        p = pptx.Presentation()
+        s = p.slides.add_slide(p.slide_layouts[6])
+        g = s.shapes.add_group_shape()
+        g.shapes.add_connector(1, Inches(1), Inches(3), Inches(5), Inches(3))
+        g.rotation = rot
+        p.save(tmp_path / name)
+        return review.read_deck(str(tmp_path / name))[0]
+
+    a, a2, b = deck("a.pptx", 0), deck("a2.pptx", 0), deck("b.pptx", 180)
+    assert review.page_hash(a) == review.page_hash(a2) != review.page_hash(b)
+
+
+def test_review_source_ledger_change_needs_recheck(tmp_path):
+    """確かめのあとで出典の控えに行を足したら、その行を確かめるまで通さない（数字を足すだけで照合を通させない）"""
+    import review
+    w = tmp_path / "w"
+    w.mkdir()
+    (w / "sources.md").write_text("- 262 人 | 回答の数 | 報告 | https://example.org\n", encoding="utf-8")
+    json.dump({"voice": {"lines": [{"text": "回答は262人。"}, {"text": "2013年の竜王戦だった。"}]}}, open(w / "config.json", "w"),
+              ensure_ascii=False)
+    fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
+    env = {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""}
+    assert _review(["codex", str(w)], env).returncode == 3
+    assert "出典の控えに無い数字 1 個" in review.problem(str(w))
+    with open(w / "sources.md", "a", encoding="utf-8") as f:
+        f.write("- 2013 | 竜王戦の年 | 関係の無いページ | https://example.org/unrelated\n")
+    assert "足した・変えた出典の控え 1 行" in review.problem(str(w))        # 数字は控えに入ったが、足した行はまだ確かめていない
+    r = _review(["codex", str(w), "--only-changed"], env)
+    assert r.returncode == 0 and "- 2013 | 竜王戦の年" in (w / "review/run-02/prompt.md").read_text(encoding="utf-8").split("足した・変えた行")[1]
+    assert review.problem(str(w)) is None
+    with open(w / "sources.md", "a", encoding="utf-8") as f:
+        f.write("（書式の直し）\n")
+    assert review.problem(str(w)) is not None
+    assert _review(["settle", str(w), "--sources", "--note", "書式を直しただけ"]).returncode == 0
