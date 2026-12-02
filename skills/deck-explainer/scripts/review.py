@@ -195,14 +195,15 @@ def _now():
 
 
 def _inputs(d, st):
-    """今の資料・台本・控え。無いファイルは None にして、何が無いかを notes に入れる"""
-    notes = []
+    """今の資料・台本・控え。(pages, lines, scenes, src, notes, lost)。
+    確かめに使った資料か控えが見つからなければ lost に入れる（比べられないので、止まり所は通さない）"""
+    notes, lost = [], []
     pages = None
     if st.get("deck"):
         if os.path.exists(st["deck"]):
             pages = read_deck(st["deck"])
         else:
-            notes.append(f"資料が見つからないので、ページは比べていない: {st['deck']}")
+            lost.append(f"資料が見つからない（{st['deck']}）。review.py sources <フォルダ> --deck で渡し直す")
     script = st.get("script")
     lines, scenes = read_lines(d, script)
     if script and read_lines(d)[0]:
@@ -214,8 +215,8 @@ def _inputs(d, st):
     if os.path.exists(sp):
         src = open(sp, encoding="utf-8").read()
     else:
-        notes.append(f"出典の控えが見つからないので、数字は照らしていない: {sp}")
-    return pages, lines, scenes, src, notes
+        lost.append(f"出典の控えが見つからない（{sp}）。review.py sources <フォルダ> --sources で渡し直す")
+    return pages, lines, scenes, src, notes, lost
 
 
 def check(d, st=None):
@@ -223,8 +224,8 @@ def check(d, st=None):
     st = st or load(d)
     if st is None:
         return None
-    pages, lines, _, src, notes = _inputs(d, st)
-    r = {"skip": st.get("skip"), "notes": notes,
+    pages, lines, _, src, notes, lost = _inputs(d, st)
+    r = {"skip": st.get("skip"), "notes": notes, "lost": lost,
          "lines": [i for i, t in enumerate(lines, 1) if line_hash(t) not in st["lines"]],
          "pages": [p["n"] for p in pages or [] if page_hash(p) not in st["pages"]],
          "open": [f for f in st["findings"] if f["state"] == "open"],
@@ -244,7 +245,7 @@ def problem(d):
         return "事実の確認（review.py codex）をまだ通していない"
     if r["skip"]:
         return None
-    parts = []
+    parts = list(r["lost"])
     if r["lines"]:
         parts.append(f"確かめていない行 {len(r['lines'])} 行（{_span(r['lines'])}）")
     if r["pages"]:
@@ -430,10 +431,13 @@ def _print_nosrc(nosrc):
 
 
 def cmd_sources(a):
-    st = load(a.dir) or _new()
+    old = load(a.dir)
+    st = old or _new()
     _resolve(a.dir, st, a)
-    pages, lines, _, src, notes = _inputs(a.dir, st)
-    for n in notes:
+    if old is not None and (a.deck or a.sources or a.script):
+        save(a.dir, st)                              # 置き場が変わった資料や控えを渡し直せる（確かめの記録は変えない）
+    pages, lines, _, src, notes, lost = _inputs(a.dir, st)
+    for n in notes + lost:
         print("注: " + n)
     if src is None:
         return 2
@@ -446,7 +450,9 @@ def cmd_codex(a):
     d = a.dir
     st = load(d) or _new()
     _resolve(d, st, a)
-    pages, lines, scenes, src, notes = _inputs(d, st)
+    pages, lines, scenes, src, notes, lost = _inputs(d, st)
+    if st.get("deck") and pages is None:
+        sys.exit("review: " + lost[0])
     if src is None:
         sys.exit(f"review: 出典の控えが無い（{st.get('sources') or os.path.join(d, 'sources.md')}）。"
                  "載せる数字と主張を、出典と一緒に 1 行ずつ控えてから確かめる")
@@ -565,7 +571,7 @@ def cmd_settle(a):
     for i in ids:
         if i not in by_id:
             sys.exit(f"review: #{i} という指摘は無い")
-    pages, lines, _, _, _ = _inputs(a.dir, st)
+    pages, lines = _inputs(a.dir, st)[:2]
     ln, pn = _nums(a.lines), _nums(a.pages)
     for i in ln:
         if not 1 <= i <= len(lines):

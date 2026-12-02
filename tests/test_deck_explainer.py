@@ -524,3 +524,23 @@ def test_review_prefers_config_script_over_old_file(tmp_path):
     json.dump({"voice": {"lines": [{"text": "はじめの行。"}, {"text": "確かめていない行。"}]}}, open(w / "config.json", "w"),
               ensure_ascii=False)
     assert "確かめていない行 1 行（2）" in review.problem(str(w))
+
+
+def test_review_blocks_when_sources_or_deck_goes_missing(tmp_path):
+    """確かめたあとで出典の控えや資料が消えたら、比べられないので通さない。渡し直せば戻る"""
+    import review
+    w = tmp_path / "w"
+    w.mkdir()
+    src = tmp_path / "sources.md"
+    src.write_text("- 262 人 | 回答の数 | 報告 | https://example.org\n", encoding="utf-8")
+    deck = _fact_deck(tmp_path, "回答は262人", "本文")
+    fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
+    r = _review(["codex", str(w), "--deck", str(deck), "--sources", str(src), "--no-images"],
+                {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""})
+    assert r.returncode == 0 and review.problem(str(w)) is None
+    moved = tmp_path / "moved.md"
+    src.rename(moved)
+    assert "出典の控えが見つからない" in review.problem(str(w))
+    assert _review(["sources", str(w), "--sources", str(moved)]).returncode == 0 and review.problem(str(w)) is None
+    deck.unlink()
+    assert "資料が見つからない" in review.problem(str(w))
