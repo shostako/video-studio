@@ -72,6 +72,14 @@ $PY $D/review.py codex   $W --pages pages/ --only-changed    # 直した行と�
 
 場面の名前とページの対応（`pages.json`）は、書き出しの止まり所では、書き出すページの置き場の物だけを見る（書き出しと同じ。無ければ場面の名前＝ページの番号）。`settle`・`status` のように置き場を渡さないときは、前に確かめに使った置き場 → 資料の隣 → 作業フォルダ、の順に探す。`build` が資料の隣に書いた `pages.json` を、ページの置き場に写して使う（中身を変えない）。写し忘れると、止まり所で行が未確認になる。
 
+## Codex のモデルと推論の強さ
+
+`review.py` は、Codex の推論の強さを自分で指定する（既定 `medium`。`DECK_REVIEW_EFFORT` で替える）。モデルは `DECK_REVIEW_MODEL`（書かなければ Codex の既定）。実際に動いたモデルと強さは、`status` の「最後の確かめ」の行と、記録の `runs[].by` に残る。
+
+- 指定しないと、PC ごとの `~/.codex/config.toml` の既定で決まる。2026-12-02 に、新PC（codex-cli 0.149.0）は gpt-5.6-sol、旧PC（0.166.0）は gpt-6.2-sol で、どちらも「reasoning effort: none」と出ていた（旧PC のセッションが見つけた）。「AI は知の世界をどこまで変えるのか」の 6 回の確かめは、この「none」で通した物。
+- 見本の資料（4 ページ）で比べると、none は約 1 分、medium は約 2 分。指摘の数は同じくらい（5 件と 6 件）で、中身は回ごとに違う。
+- モデルは PC の Codex の版で変わる。そろえたいときは `DECK_REVIEW_MODEL` を書く。
+
 ## 確かめる役を替える
 
 環境変数 `DECK_REVIEW_CMD` に、依頼文を標準入力で受けて、答えの JSON を標準出力に出すコマンドを書く。`DECK_REVIEW_DIR`（依頼文と `schema.json` のあるフォルダ）、`DECK_REVIEW_SCHEMA`、`DECK_REVIEW_IMAGES`（絵のパス。改行で区切る）が渡る。作り手と同じモデルを役にしない（同じ思い込みを通す）。
