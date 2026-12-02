@@ -136,16 +136,23 @@ def narration_loudness(video):
     return loudness(video, filt="pan=stereo|c0=c0|c1=c0" if channels(video) < 2 else None)
 
 
+def music_loudness(music, skip, total):
+    """(曲の大きさ, 曲の使える長さ)。動画の全体（total 秒）で使う範囲を測る。
+    聞き比べと本番で同じ測り方にする（測る範囲が違うと、同じ --level でも曲に掛かる音量が変わり、聞き比べで選んだ釣り合いが本番で変わる）"""
+    md = duration(music) - skip
+    if md <= 1:
+        die(f"曲が短すぎる（--skip のあと {md:.1f} 秒）: {music}")
+    mus_i, _ = loudness(music, ss=skip or None, t=min(md, total))
+    if mus_i == float("-inf"):
+        die(f"曲が無音: {music}")
+    return mus_i, md
+
+
 def measure(video, music, a, need):
     narr_i, narr_tp = narration_loudness(video)
     if narr_i == float("-inf"):
         die("動画の音が無音で、BGM の大きさを決められない")
-    md = duration(music) - a.skip
-    if md <= 1:
-        die(f"曲が短すぎる（--skip のあと {md:.1f} 秒）: {music}")
-    mus_i, _ = loudness(music, ss=a.skip or None, t=min(md, need))
-    if mus_i == float("-inf"):
-        die(f"曲が無音: {music}")
+    mus_i, md = music_loudness(music, a.skip, need)
     n, xf = loop_plan(md, need)
     return narr_i, narr_tp, mus_i, n, xf
 
@@ -199,8 +206,7 @@ def cmd_compare(a):
         for music in a.compare:
             if not os.path.exists(music):
                 die(f"ファイルが無い: {music}")
-            md = duration(music) - a.skip
-            mus_i, _ = loudness(music, ss=a.skip or None, t=min(md, 120))
+            mus_i, md = music_loudness(music, a.skip, total)      # 本番と同じ測り方（動画の全体で使う範囲）
             n, xf = loop_plan(md, ln)
             for lv in levels:
                 k += 1

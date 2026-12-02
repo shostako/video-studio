@@ -97,3 +97,18 @@ def test_compare_lists_every_music_and_level(tmp_path, capsys):
     d = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(out)],
                              capture_output=True, text=True).stdout)
     assert math.isclose(d, 4 * 3.8, abs_tol=0.5)       # 4 通り ×（3 秒＋0.8 秒の間）
+
+
+@needs_ffmpeg
+def test_compare_and_mix_use_the_same_music_gain(tmp_path, monkeypatch):
+    """途中で大きさの変わる曲でも、聞き比べと本番で、同じ --level に同じ音量が掛かる（測る範囲をそろえる）"""
+    v, m = tmp_path / "v.mp4", tmp_path / "m.wav"
+    _tone(v, 440, 8, video=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=6",
+                    "-af", "volume='if(lt(t,3),0.1,1.0)':eval=frame", "-ac", "2", str(m)], check=True)   # 前半は小さく、後半は大きい曲
+    gains = []
+    real = bgm.music_gain
+    monkeypatch.setattr(bgm, "music_gain", lambda n, mi, lv: gains.append(round(real(n, mi, lv), 2)) or real(n, mi, lv))
+    assert bgm.main([str(v), "--compare", str(m), "--out", str(tmp_path / "c.mp3"), "--from", "0", "--len", "2", "--levels=-20"]) == 0
+    assert bgm.main([str(v), str(m), "--out", str(tmp_path / "o.mp4"), "--level", "-20"]) == 0
+    assert len(gains) == 2 and gains[0] == gains[1]
