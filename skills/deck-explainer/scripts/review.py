@@ -1,0 +1,630 @@
+"""資料と台本を、渡す前に第三者の目に通す。結果は <フォルダ>/review/ に残り、deckvid.py は確かめが済むまで完成を書き出さない。
+
+  titles  <資料.pptx>            ページのタイトルだけを順に出す（タイトルだけ読んで話が通るかを見る）
+  sources <フォルダ>             資料と台本に出てくる数字が、出典の控え（sources.md）にあるかを照らす（無い数字があれば終了コード 3）
+  codex   <フォルダ>             Codex（ウェブ検索つき・読むだけ）に、事実・出典・図・話の流れを確かめさせる
+  status  <フォルダ>             確かめていない行とページ、閉じていない指摘、控えに無い数字を出す（あれば終了コード 3）
+  settle  <フォルダ> [番号 ...]  指摘を閉じる。直した行を確かめ直さずに受け入れるなら --lines 12,13 / --pages 4。--note は必須
+  skip    <フォルダ> "理由"      確かめを省く理由を残す（--undo で取り消す）
+
+<フォルダ> は動画の作業フォルダ（config.json の voice.lines が台本）。資料だけを確かめるなら、どのフォルダでもよい。
+  --deck 資料.pptx     資料（一度渡すと覚える）
+  --sources sources.md 出典の控え（既定は <フォルダ>/sources.md）。1 行に 1 つ、数字・何の数字か・出典名・URL・時点
+  --script 台本.txt    台本を 1 行ずつ書いたファイル（config.json に台本がまだ無いとき）
+codex だけのオプション:
+  --pages ページの置き場  pages.py が作ったページの絵（s-01.png …）を見せる。図の中身を確かめさせるのに要る。見せないなら --no-images
+  --image 絵.png          追加で見せる絵（動画の途中のコマなど。何枚でも）
+  --focus "…"             特に見てほしい所（文か、ファイルの名前）
+  --only-changed          前に確かめたあとで変わった行とページだけを確かめさせる（ほかは文脈として渡す）
+  --timeout 秒            既定 1800
+
+確かめる役は codex（PATH か ~/.nvm の下）。別の道具に替えるなら環境変数 DECK_REVIEW_CMD に、依頼文を標準入力で受けて
+答えの JSON を標準出力に出すコマンドを書く（DECK_REVIEW_DIR に依頼文・答えの形 schema.json・絵の置き場が入る）。"""
+import argparse
+import datetime
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import unicodedata
+
+KINDS = ["誤り", "不正確", "言い過ぎ", "誤解を招く", "出典なし", "図", "食い違い", "構成"]
+SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["findings", "flow", "missing", "summary"],
+    "properties": {
+        "findings": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["where", "kind", "problem", "fix", "urls"],
+            "properties": {"where": {"type": "string"}, "kind": {"type": "string", "enum": KINDS},
+                           "problem": {"type": "string"}, "fix": {"type": "string"},
+                           "urls": {"type": "array", "items": {"type": "string"}}}}},
+        "flow": {"type": "string"}, "missing": {"type": "array", "items": {"type": "string"}},
+        "summary": {"type": "string"}}}
+
+
+# ---------- 資料と台本を読む ----------
+
+def _shape_items(shapes):
+    """箱を (上, 左, 種類, 名前, 字の大きさ, 中身) にする。種類は text / table / pic（pic の中身は絵の指紋）"""
+    for sh in shapes:
+        if sh.shape_type == 6:                       # グループ
+            yield from _shape_items(sh.shapes)
+            continue
+        name, top, left = sh.name or "", sh.top or 0, sh.left or 0
+        if getattr(sh, "has_table", False) and sh.has_table:
+            rows = [" | ".join(c.text_frame.text.replace("\n", " ") for c in row.cells) for row in sh.table.rows]
+            yield top, left, "table", name, 0, "\n".join(rows)
+        elif sh.shape_type == 13:                    # 絵。deckkit が数式入りの文字を絵にした物は、元の文字が代替テキストにある
+            descr = sh._element.nvPicPr.cNvPr.get("descr")
+            m = re.match(r"deck-text-([\d.]+)$", name)
+            if descr and (m or name == "deck-title"):
+                yield top, left, "text", name, float(m.group(1)) if m else 0, descr
+            else:
+                yield top, left, "pic", name, 0, hashlib.sha1(sh.image.blob).hexdigest()[:12]
+        elif getattr(sh, "has_text_frame", False) and sh.has_text_frame and sh.text_frame.text.strip():
+            sizes = [r.font.size.pt for p in sh.text_frame.paragraphs for r in p.runs if r.font.size]
+            yield top, left, "text", name, max(sizes, default=0), sh.text_frame.text
+
+
+def read_deck(path):
+    """ページごとの {n, title, text, pics}。ページ番号の箱は外す。タイトルは deckkit の印（deck-title）、
+    印が無ければいちばん大きい字の箱（同じ大きさなら上の箱）"""
+    from pptx import Presentation
+    pages = []
+    for n, slide in enumerate(Presentation(path).slides, 1):
+        items = sorted(_shape_items(slide.shapes), key=lambda i: (i[0], i[1]))
+        items = [i for i in items if not (i[3] == "deck-pagenum" or (i[2] == "text" and i[5].strip() == str(n)))]
+        texts = [i for i in items if i[2] != "pic"]
+        title = next((i[5] for i in texts if i[3] == "deck-title"), None)
+        if title is None:
+            sized = [i for i in texts if i[2] == "text" and i[4]]
+            title = max(sized, key=lambda i: i[4])[5] if sized else None
+        pages.append({"n": n, "title": " ".join(title.split()) if title else None,
+                      "text": "\n".join(i[5] for i in texts), "pics": [i[5] for i in items if i[2] == "pic"]})
+    return pages
+
+
+def read_lines(d, script=None):
+    """台本の行（字幕の文）と、行ごとの場面の名前（slides.json があれば）"""
+    lines = []
+    if script:
+        lines = [ln.strip() for ln in open(script, encoding="utf-8") if ln.strip()]
+    else:
+        p = os.path.join(d, "config.json")
+        if os.path.exists(p):
+            v = json.load(open(p, encoding="utf-8")).get("voice", {}).get("lines", [])
+            lines = [(x.get("text", "") if isinstance(x, dict) else str(x)).strip() for x in v]
+    scenes = None
+    p = os.path.join(d, "slides.json")
+    if os.path.exists(p):
+        s = json.load(open(p, encoding="utf-8"))
+        scenes = s if len(s) == len(lines) else None
+    return lines, scenes
+
+
+def _h(*parts):
+    return hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def line_hash(t):
+    return _h(" ".join(t.split()))
+
+
+def page_hash(pg):
+    return _h(" ".join(pg["text"].split()), *pg["pics"])
+
+
+# ---------- 数字と出典の控え ----------
+
+_MULT = {"千": 1e3, "万": 1e4, "億": 1e8, "兆": 1e12}
+_NUM = re.compile(r"(?<![\dA-Za-z.])(\d+(?:\.\d+)?)([千万億兆]*)([割倍%]?)")
+
+
+def numbers(text, every=False):
+    """文の中の数字を (見た目, 値) で出す。「3,400万」は 3400 万、全角は半角にして読む。
+    数式（$...$）の中と、1 桁の整数（「3つ」「2人」。割・倍・% が付く物は残す）は数えない。every=True なら 1 桁も出す"""
+    t = unicodedata.normalize("NFKC", text)
+    t = re.sub(r"\$[^$]*\$", " ", t)
+    t = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", t)
+    out = []
+    for m in _NUM.finditer(t):
+        digits, mult, unit = m.groups()
+        v = float(digits)
+        for ch in mult:
+            v *= _MULT[ch]
+        if not every and not mult and not unit and "." not in digits and v < 10:
+            continue
+        out.append((m.group(0), round(v, 6)))
+    return out
+
+
+def missing_numbers(pages, lines, sources_text):
+    """出典の控えに無い数字。[(場所, 見た目, 前後の文)]。場所は L12（台本の行）か P4（資料のページ）"""
+    have = {v for _, v in numbers(sources_text, every=True)}
+    out, seen = [], set()
+    for where, text in [(f"P{p['n']}", p["text"]) for p in pages] + [(f"L{i}", t) for i, t in enumerate(lines, 1)]:
+        flat = unicodedata.normalize("NFKC", " ".join(text.split()))
+        for tok, v in numbers(text):
+            if v in have or (where, tok) in seen:
+                continue
+            seen.add((where, tok))
+            k = flat.find(tok)
+            out.append((where, tok, flat[max(k - 12, 0):k + len(tok) + 12] if k >= 0 else ""))
+    return out
+
+
+# ---------- 記録 ----------
+
+def _state_path(d):
+    return os.path.join(d, "review", "factcheck.json")
+
+
+def load(d):
+    p = _state_path(d)
+    return json.load(open(p, encoding="utf-8")) if os.path.exists(p) else None
+
+
+def save(d, st):
+    p = _state_path(d)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    json.dump(st, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    os.replace(tmp, p)
+
+
+def _new():
+    return {"version": 1, "deck": None, "sources": None, "script": None, "skip": None,
+            "lines": {}, "pages": {}, "findings": [], "runs": [], "accepted": []}
+
+
+def _now():
+    return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+def _inputs(d, st):
+    """今の資料・台本・控え。無いファイルは None にして、何が無いかを notes に入れる"""
+    notes = []
+    pages = None
+    if st.get("deck"):
+        if os.path.exists(st["deck"]):
+            pages = read_deck(st["deck"])
+        else:
+            notes.append(f"資料が見つからないので、ページは比べていない: {st['deck']}")
+    script = st.get("script")
+    if script and not os.path.exists(script):
+        notes.append(f"台本のファイルが見つからないので、config.json の台本で比べた: {script}")
+        script = None
+    lines, scenes = read_lines(d, script)
+    src = None
+    sp = st.get("sources") or os.path.join(d, "sources.md")
+    if os.path.exists(sp):
+        src = open(sp, encoding="utf-8").read()
+    else:
+        notes.append(f"出典の控えが見つからないので、数字は照らしていない: {sp}")
+    return pages, lines, scenes, src, notes
+
+
+def check(d, st=None):
+    """今の中身と記録を比べる。{lines, pages, open, nosrc, notes, skip}"""
+    st = st or load(d)
+    if st is None:
+        return None
+    pages, lines, _, src, notes = _inputs(d, st)
+    r = {"skip": st.get("skip"), "notes": notes,
+         "lines": [i for i, t in enumerate(lines, 1) if line_hash(t) not in st["lines"]],
+         "pages": [p["n"] for p in pages or [] if page_hash(p) not in st["pages"]],
+         "open": [f for f in st["findings"] if f["state"] == "open"],
+         "nosrc": missing_numbers(pages or [], lines, src) if src is not None else []}
+    return r
+
+
+def _span(nums, limit=12):
+    s = ", ".join(str(n) for n in nums[:limit])
+    return s + (" …" if len(nums) > limit else "")
+
+
+def problem(d):
+    """deckvid.py の止まり所。完成を書き出してよければ None、だめなら理由の文"""
+    r = check(d)
+    if r is None:
+        return "事実の確認（review.py codex）をまだ通していない"
+    if r["skip"]:
+        return None
+    parts = []
+    if r["lines"]:
+        parts.append(f"確かめていない行 {len(r['lines'])} 行（{_span(r['lines'])}）")
+    if r["pages"]:
+        parts.append(f"確かめていないページ {len(r['pages'])} 枚（{_span(r['pages'])}）")
+    if r["open"]:
+        parts.append(f"閉じていない指摘 {len(r['open'])} 件")
+    if r["nosrc"]:
+        parts.append(f"出典の控えに無い数字 {len(r['nosrc'])} 個")
+    return ("事実の確認が済んでいない: " + "、".join(parts)) if parts else None
+
+
+# ---------- 依頼文 ----------
+
+def build_prompt(pages, lines, scenes, src, nosrc, targets, images, focus, today):
+    L = [f"# 依頼：解説資料と台本を、第三者として確かめる（今日は {today}）", "",
+         "日本語で答える。ファイルは書き換えない（読むだけ）。ウェブ検索で、一次資料（論文・公式の発表・公式の文書）と"
+         "信頼できる報道に当たって確かめる。あなたの知識より新しい出来事を含むので、日付のある事実は必ず検索する。",
+         "あなたは作り手ではない第三者として読む。作り手の言い分や、出典の控えに合わせなくてよい。", "",
+         "## 確かめること",
+         "1. 事実: 年・数値・人名・肩書き・引用文・誰の言葉か。誤り、不正確、言い過ぎ、誤解を招く言い方を挙げる。"
+         "出どころの分からない有名な引用は、そう判定する。",
+         "2. 出典: 下の「出典の控え」が、その数字や主張を本当に支えているかを、出典を開いて確かめる。"
+         "控えに無い主張は自分で出典を探し、見つからなければ「出典なし」とする。",
+         "3. 図: 添付のページの絵の、図の中身（項目の名前、並びの順、数字、実在の物の形）が正しいか。"
+         "図の並びや段の名前に、よりどころがあるか。作り手の思いつきに見える分類や順番は「出典なし」とする。",
+         "4. 食い違い: 台本と資料で、数字・名前・順番が違う所。",
+         "5. 話の流れ: 「ページのタイトル」だけを順に読んで話が通るか。持ち上げすぎ、あおりすぎの偏りが無いか。", ""]
+    if targets is not None:
+        tl, tp = targets
+        L += ["## 今回確かめる範囲",
+              f"前に確かめたあとで変わった所だけを確かめる。台本の行: {_span(tl, 999) or 'なし'}。資料のページ: {_span(tp, 999) or 'なし'}。",
+              "ほかの行とページは前に確かめてあり、文脈として載せている。指摘は、この範囲の物だけを書く。", ""]
+    if focus:
+        L += ["## 特に見てほしい所", focus.strip(), ""]
+    L += ["## 答えの形",
+          "findings に、問題のある所だけを 1 件ずつ書く。問題の無い行やページは書かない。",
+          "- where: 台本の 12 行目なら L12、資料の 4 ページ目なら P4、全体の話なら ALL。1 件に 1 か所。",
+          f"- kind: {'・'.join(KINDS)} のどれか。",
+          "- problem: 何がどう違うか。根拠を短く。",
+          "- fix: 直した文案（そのまま差し替えられる形）。図なら、どう描き直すか。",
+          "- urls: 根拠の URL。",
+          "flow に、タイトルの通し読みの評（話が通るか、どこで切れるか）を書く。missing に、抜けている大事な事実を書く。"
+          "summary に、全体の評を 2〜3 文で書く。", ""]
+    L += ["## 出典の控え（作り手が書いた物）", src.strip() or "（空）", ""]
+    if nosrc:
+        L += ["## 出典の控えに無い数字（道具が照らした結果。特に確かめる）"]
+        L += [f"- {w}: {tok}（…{ctx}…）" for w, tok, ctx in nosrc]
+        L += [""]
+    if pages:
+        L += ["## ページのタイトル（順に）"] + [f"P{p['n']}  {p['title'] or '（タイトルなし）'}" for p in pages] + [""]
+        L += ["## 資料の文字（ページごと。$...$ は数式）"]
+        for p in pages:
+            L += [f"### P{p['n']}" + (f"（図の絵 {len(p['pics'])} 枚）" if p["pics"] else ""), p["text"].strip() or "（文字なし）", ""]
+    if images:
+        L += ["## 添付の絵（順に）"] + [f"{i}. {label}" for i, (label, _) in enumerate(images, 1)] + [""]
+    elif pages and any(p["pics"] for p in pages):
+        L += ["## 添付の絵", "無い。図の中身は確かめられないので、その旨を summary に書く。", ""]
+    if lines:
+        L += ["## 台本（読み上げ。行番号つき）"]
+        L += [f"L{i}. " + (f"[場面 {scenes[i - 1]}] " if scenes else "") + t for i, t in enumerate(lines, 1)]
+        L += [""]
+    return "\n".join(L)
+
+
+# ---------- 確かめる役を呼ぶ ----------
+
+def _codex_bin():
+    b = shutil.which("codex")
+    if b:
+        return b
+    c = sorted(glob.glob(os.path.expanduser("~/.nvm/versions/node/*/bin/codex")))
+    return c[-1] if c else None
+
+
+def _parse(text):
+    """答えの JSON を取り出す。前後に文や ``` が付いていても読む"""
+    for cand in [text] + re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)[::-1] + \
+            ([text[text.find("{"):text.rfind("}") + 1]] if "{" in text and "}" in text else []):
+        try:
+            d = json.loads(cand)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and isinstance(d.get("findings"), list):
+            return d
+    return None
+
+
+def run_reviewer(rundir, prompt, images, timeout):
+    """依頼文を渡して、答えの dict を返す。失敗したら (None, 理由)"""
+    open(os.path.join(rundir, "prompt.md"), "w", encoding="utf-8").write(prompt)
+    schema = os.path.join(rundir, "schema.json")
+    json.dump(SCHEMA, open(schema, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    answer, log = os.path.join(rundir, "answer.json"), os.path.join(rundir, "run.log")
+    env = dict(os.environ)
+    custom = os.environ.get("DECK_REVIEW_CMD")
+    if custom:
+        env.update(DECK_REVIEW_DIR=rundir, DECK_REVIEW_SCHEMA=schema, DECK_REVIEW_IMAGES="\n".join(images))
+        name = "DECK_REVIEW_CMD（" + os.path.basename(custom.split()[0]) + "）"
+        cmd, shell, out = custom, True, open(answer, "w", encoding="utf-8")
+    else:
+        codex = _codex_bin()
+        if not codex:
+            return None, "codex が見つからない（PATH か ~/.nvm の下）。別の道具を使うなら DECK_REVIEW_CMD"
+        env["PATH"] = os.path.dirname(codex) + os.pathsep + env.get("PATH", "")
+        name = "codex"
+        cmd = [codex, "--search", "exec", "-s", "read-only", "--skip-git-repo-check",
+               "--output-schema", schema, "-o", answer]
+        for im in images:
+            cmd += ["-i", im]
+        cmd += ["--", "-"]
+        shell, out = False, open(log, "w", encoding="utf-8")
+    try:
+        with out, open(log, "a", encoding="utf-8") as err:
+            r = subprocess.run(cmd, shell=shell, input=prompt, text=True, stdout=out,
+                               stderr=subprocess.STDOUT if not custom else err, cwd=rundir, env=env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, f"{name} が {timeout} 秒で終わらなかった（--timeout で延ばせる）"
+    text = open(answer, encoding="utf-8").read() if os.path.exists(answer) else ""
+    d = _parse(text)
+    if r.returncode != 0 or d is None:
+        tail = "".join(open(log, encoding="utf-8", errors="replace").readlines()[-8:]) if os.path.exists(log) else ""
+        why = f"{name} が終了コード {r.returncode} で終わった" if r.returncode else f"{name} の答えを JSON として読めなかった"
+        return None, f"{why}。記録: {rundir}\n{tail}"
+    return d, name
+
+
+def _prep_images(rundir, pages_dir, page_nums, extra):
+    """見せる絵を、幅 1280 の JPEG にして rundir に置く。[(札, パス)]"""
+    from PIL import Image
+    out = []
+    todo = [(f"P{n}（資料の {n} ページ目）", os.path.join(pages_dir, f"s-{n:02d}.png")) for n in page_nums] if pages_dir else []
+    todo += [(f"追加の絵 {os.path.basename(p)}", p) for p in extra]
+    for k, (label, src) in enumerate(todo, 1):
+        if not os.path.exists(src):
+            sys.exit(f"review: 絵が無い: {src}（pages.py を先に流す）")
+        im = Image.open(src).convert("RGB")
+        if im.size[0] > 1280:
+            im = im.resize((1280, round(im.size[1] * 1280 / im.size[0])), Image.LANCZOS)
+        dst = os.path.join(rundir, f"img-{k:02d}.jpg")
+        im.save(dst, quality=88)
+        out.append((label, dst))
+    return out
+
+
+# ---------- コマンド ----------
+
+def _resolve(d, st, a):
+    """--deck・--sources・--script を記録に入れる（渡した物が優先。渡さなければ前の物）"""
+    for k in ("deck", "sources", "script"):
+        v = getattr(a, k, None)
+        if v:
+            if not os.path.exists(v):
+                sys.exit(f"review: ファイルが無い: {v}")
+            st[k] = os.path.abspath(v)
+    if not st.get("sources"):
+        p = os.path.join(d, "sources.md")
+        if os.path.exists(p):
+            st["sources"] = os.path.abspath(p)
+
+
+def cmd_titles(a):
+    pages = read_deck(a.deck)
+    seen = {}
+    for p in pages:
+        print(f"P{p['n']:<3} {p['title'] or '（タイトルなし）'}")
+        seen.setdefault(p["title"], []).append(p["n"])
+    for t, ns in seen.items():
+        if t is None:
+            print(f"W タイトルの無いページ: {_span(ns)}（header() を使うか、mark_title() で印を付ける）")
+        elif len(ns) > 1:
+            print(f"W 同じタイトルのページ: {_span(ns)}「{t}」")
+    print("titles: タイトルだけを上から読んで、話が通るかを見る")
+    return 0
+
+
+def _print_nosrc(nosrc):
+    for w, tok, ctx in nosrc:
+        print(f"W {w:<5} {tok}  …{ctx}…")
+    print(f"sources: 出典の控えに無い数字 {len(nosrc)} 個" +
+          ("（控えに 1 行ずつ足す。試算なら式と入力を書く。出典の要らない数字も、理由を付けて控えに書く）" if nosrc else ""))
+
+
+def cmd_sources(a):
+    st = load(a.dir) or _new()
+    _resolve(a.dir, st, a)
+    pages, lines, _, src, notes = _inputs(a.dir, st)
+    for n in notes:
+        print("注: " + n)
+    if src is None:
+        return 2
+    nosrc = missing_numbers(pages or [], lines, src)
+    _print_nosrc(nosrc)
+    return 3 if nosrc else 0
+
+
+def cmd_codex(a):
+    d = a.dir
+    st = load(d) or _new()
+    _resolve(d, st, a)
+    pages, lines, scenes, src, notes = _inputs(d, st)
+    if src is None:
+        sys.exit(f"review: 出典の控えが無い（{st.get('sources') or os.path.join(d, 'sources.md')}）。"
+                 "載せる数字と主張を、出典と一緒に 1 行ずつ控えてから確かめる")
+    if not lines and not pages:
+        sys.exit("review: 確かめる物が無い（--deck で資料、config.json か --script で台本を渡す）")
+    for n in notes:
+        print("注: " + n)
+    if pages and not a.pages and not a.no_images:
+        sys.exit("review: ページの絵の置き場を --pages で渡す（図の中身を見せるため）。見せないなら --no-images")
+    r = check(d, st)
+    targets = None
+    if a.only_changed:
+        targets = (r["lines"], r["pages"])
+        if not r["lines"] and not r["pages"]:
+            print("review: 前に確かめたあとで変わった行とページは無い")
+            return 0
+    nosrc = r["nosrc"]
+    _print_nosrc(nosrc)
+    n = len(st["runs"]) + 1
+    rundir = os.path.join(d, "review", f"run-{n:02d}")
+    os.makedirs(rundir, exist_ok=True)
+    page_nums = (targets[1] if targets else [p["n"] for p in pages or []]) if a.pages else []
+    images = _prep_images(rundir, a.pages, page_nums, a.image or [])
+    focus = a.focus
+    if focus and os.path.exists(focus):
+        focus = open(focus, encoding="utf-8").read()
+    prompt = build_prompt(pages, lines, scenes, src, nosrc, targets, images, focus, datetime.date.today().isoformat())
+    print(f"review: {n} 回目。台本 {len(targets[0]) if targets else len(lines)} 行、"
+          f"資料 {len(targets[1]) if targets else len(pages or [])} ページ、絵 {len(images)} 枚を渡す（数分かかる）", flush=True)
+    ans, who = run_reviewer(rundir, prompt, [p for _, p in images], a.timeout)
+    if ans is None:
+        print("ERROR: " + who, file=sys.stderr)
+        return 2
+    # 記録: 今回渡した行とページを「確かめた」にし、指摘を足す
+    tl = set(targets[0]) if targets else set(range(1, len(lines) + 1))
+    tp = set(targets[1]) if targets else {p["n"] for p in pages or []}
+    for i, t in enumerate(lines, 1):
+        if i in tl:
+            st["lines"][line_hash(t)] = n
+    for p in pages or []:
+        if p["n"] in tp:
+            st["pages"][page_hash(p)] = n
+    nid = max([f["id"] for f in st["findings"]], default=0)
+    new = []
+    for f in ans["findings"]:
+        where = str(f.get("where", "ALL")).strip().upper()
+        m = re.match(r"^([LP])(\d+)$", where)
+        about = ""
+        if m and m.group(1) == "L" and 1 <= int(m.group(2)) <= len(lines):
+            about = lines[int(m.group(2)) - 1]
+        elif m and m.group(1) == "P" and pages and 1 <= int(m.group(2)) <= len(pages):
+            about = pages[int(m.group(2)) - 1]["title"] or ""
+        elif where != "ALL":
+            where, about = "ALL", f"（場所の書き方が読めなかった: {f.get('where')}）"
+        nid += 1
+        new.append({"id": nid, "run": n, "where": where, "about": about, "kind": f.get("kind", ""),
+                    "problem": f.get("problem", ""), "fix": f.get("fix", ""), "urls": f.get("urls", []),
+                    "state": "open", "note": None})
+    st["findings"] += new
+    st["runs"].append({"n": n, "at": _now(), "by": who, "lines": sorted(tl), "pages": sorted(tp),
+                       "images": len(images), "only_changed": bool(targets), "findings": len(new),
+                       "flow": ans.get("flow", ""), "missing": ans.get("missing", []), "summary": ans.get("summary", "")})
+    save(d, st)
+    md = [f"# 確かめの結果（{n} 回目、{who}、{_now()}）", "", ans.get("summary", ""), "",
+          "## 話の流れ", ans.get("flow", ""), "", "## 抜けている事実"] + [f"- {m}" for m in ans.get("missing", [])] + ["", "## 指摘"]
+    for f in new:
+        md += [f"### #{f['id']} {f['where']} [{f['kind']}]", f"> {f['about']}" if f["about"] else "", "",
+               f["problem"], "", f"**文案**: {f['fix']}", ""] + [f"- {u}" for u in f["urls"]] + [""]
+    open(os.path.join(rundir, "answer.md"), "w", encoding="utf-8").write("\n".join(md))
+    print(f"review: 指摘 {len(new)} 件。全文は {os.path.join(rundir, 'answer.md')}")
+    return cmd_status(a)
+
+
+def cmd_status(a):
+    st = load(a.dir)
+    if st is None:
+        print("review: まだ確かめていない（review.py codex）")
+        return 3
+    r = check(a.dir, st)
+    for n in r["notes"]:
+        print("注: " + n)
+    if r["skip"]:
+        print(f"review: 確かめを省いた（{r['skip']['at']}）: {r['skip']['why']}")
+        return 0
+    for f in r["open"]:
+        print(f"#{f['id']} {f['where']} [{f['kind']}] {f['problem']}")
+        if f["about"]:
+            print(f"    対象: {f['about']}")
+        print(f"    文案: {f['fix']}")
+    if r["nosrc"]:
+        _print_nosrc(r["nosrc"])
+    if st["runs"]:
+        last = st["runs"][-1]
+        print(f"最後の確かめ: {last['n']} 回目（{last['at']}、{last['by']}、絵 {last['images']} 枚）")
+    if st["accepted"]:
+        print(f"確かめ直さずに受け入れた所: {len(st['accepted'])} 件（記録は review/factcheck.json の accepted）")
+    why = problem(a.dir)
+    print("review: " + (why or "確かめは済んでいる"))
+    if why and (r["lines"] or r["pages"]):
+        print("  変わった所だけ確かめ直すなら codex --only-changed。Codex の文案どおりに直した所は settle --lines / --pages")
+    return 3 if why else 0
+
+
+def _nums(s):
+    return [int(x) for x in re.split(r"[,\s]+", s.strip()) if x] if s else []
+
+
+def cmd_settle(a):
+    st = load(a.dir)
+    if st is None:
+        sys.exit("review: まだ確かめていない（review.py codex）")
+    if not a.note or not a.note.strip():
+        sys.exit("review: --note に、どう直したか（そのままにするなら理由）を書く")
+    ids = [int(str(x).lstrip("#")) for x in a.ids]
+    by_id = {f["id"]: f for f in st["findings"]}
+    for i in ids:
+        if i not in by_id:
+            sys.exit(f"review: #{i} という指摘は無い")
+    pages, lines, _, _, _ = _inputs(a.dir, st)
+    ln, pn = _nums(a.lines), _nums(a.pages)
+    for i in ln:
+        if not 1 <= i <= len(lines):
+            sys.exit(f"review: 台本に {i} 行目は無い")
+    for i in pn:
+        if not pages or not 1 <= i <= len(pages):
+            sys.exit(f"review: 資料に {i} ページ目は無い（資料が見つからないか、番号が違う）")
+    if not ids and not ln and not pn:
+        sys.exit("review: 閉じる指摘の番号か、--lines / --pages を書く")
+    for i in ids:
+        by_id[i].update(state="settled", note=a.note.strip(), at=_now())
+    for i in ln:
+        st["lines"][line_hash(lines[i - 1])] = "settle"
+        st["accepted"].append({"where": f"L{i}", "text": lines[i - 1], "note": a.note.strip(), "at": _now()})
+    for i in pn:
+        st["pages"][page_hash(pages[i - 1])] = "settle"
+        st["accepted"].append({"where": f"P{i}", "text": pages[i - 1]["title"], "note": a.note.strip(), "at": _now()})
+    save(a.dir, st)
+    print(f"review: 指摘 {len(ids)} 件を閉じ、行 {len(ln)}・ページ {len(pn)} を受け入れた")
+    return cmd_status(a)
+
+
+def cmd_skip(a):
+    st = load(a.dir) or _new()
+    if a.undo:
+        st["skip"] = None
+    else:
+        if not a.why or not a.why.strip():
+            sys.exit("review: 省く理由を書く")
+        st["skip"] = {"why": a.why.strip(), "at": _now()}
+    save(a.dir, st)
+    return cmd_status(a)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="review.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd")
+    s = sub.add_parser("titles")
+    s.add_argument("deck")
+    s.set_defaults(fn=cmd_titles)
+    for name, fn in (("sources", cmd_sources), ("codex", cmd_codex), ("status", cmd_status), ("settle", cmd_settle), ("skip", cmd_skip)):
+        s = sub.add_parser(name)
+        s.add_argument("dir")
+        s.set_defaults(fn=fn)
+        if name in ("sources", "codex"):
+            s.add_argument("--deck")
+            s.add_argument("--sources")
+            s.add_argument("--script")
+        if name == "codex":
+            s.add_argument("--pages")
+            s.add_argument("--no-images", action="store_true")
+            s.add_argument("--image", action="append")
+            s.add_argument("--focus")
+            s.add_argument("--only-changed", action="store_true")
+            s.add_argument("--timeout", type=int, default=1800)
+        if name == "settle":
+            s.add_argument("ids", nargs="*")
+            s.add_argument("--lines")
+            s.add_argument("--pages")
+            s.add_argument("--note")
+        if name == "skip":
+            s.add_argument("why", nargs="?")
+            s.add_argument("--undo", action="store_true")
+    if not argv or argv[0] in ("-h", "--help"):
+        sys.exit(__doc__)
+    a = ap.parse_args(argv)
+    if not getattr(a, "fn", None):
+        sys.exit(__doc__)
+    if a.cmd != "titles" and not os.path.isdir(a.dir):
+        sys.exit(f"review: フォルダが無い: {a.dir}")
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -3,6 +3,7 @@
   2. LibreOffice の和欧文の自動の隙間を切って PDF にする（noautospace）
   3. 各ページを 1920×1080 の PNG にする（s-01.png, s-02.png …。ページが 9 枚以下でも 2 桁）
   4. 一覧の絵 grid.png（3 列、縮小）を作る。目で全ページを見るとき用
+  5. ページのタイトルだけを順に出す（review.py titles と同じ）。タイトルだけ読んで話が通るかを見る
 使い方: pages.py <資料.pptx> <出力フォルダ> [--width 1920] [--no-lint]"""
 import glob
 import os
@@ -13,6 +14,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import decklint  # noqa: E402
 import noautospace  # noqa: E402
+import review  # noqa: E402
 
 
 def make_grid(pngs, out, cols=3, w=640):
@@ -57,6 +59,7 @@ def main(argv):
     pngs = [os.path.join(outdir, f"s-{i:02d}.png") for i in range(1, len(pngs) + 1)]
     make_grid(pngs, os.path.join(outdir, "grid.png"))
     print(f"pages: {len(pngs)} 枚 → {outdir}（一覧 grid.png）")
+    review.cmd_titles(type("A", (), {"deck": src}))
     return 0
 
 

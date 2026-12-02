@@ -142,7 +142,12 @@ def _text_img(s, x, y, w, h, runs, size, color, bold, align, anchor, spacing):
     buf = io.BytesIO()
     im.save(buf, "PNG")
     buf.seek(0)
-    return s.shapes.add_picture(buf, x + Inches(0.05), top, iw, ih)
+    pic = s.shapes.add_picture(buf, x + Inches(0.05), top, iw, ih)
+    # 画像にすると文字が資料から消えるので、元の文字（$...$ のまま）を代替テキストに残す（review.py が読む）
+    pic.name = f"deck-text-{size:g}"
+    pic._element.nvPicPr.cNvPr.set("descr", "\n".join("".join(t for t, _ in (q["p"] if isinstance(q, dict) else q))
+                                                      for q in norm))
+    return pic
 
 
 def text(s, x, y, w, h, runs, size=18, color=INK, bold=False, align=PP_ALIGN.LEFT,
@@ -193,11 +198,18 @@ def header(s, title, kicker=None, num=None):
     rect(s, Inches(0), Inches(0), Inches(0.18), H, NAVY)
     if kicker:
         text(s, Inches(0.6), Inches(0.35), Inches(11), Inches(0.4), kicker, size=14, color=GOLD, bold=True)
-    text(s, Inches(0.6), Inches(0.68), Inches(12.2), Inches(0.8), title, size=30, color=NAVY, bold=True)
+    mark_title(text(s, Inches(0.6), Inches(0.68), Inches(12.2), Inches(0.8), title, size=30, color=NAVY, bold=True))
     rect(s, Inches(0.62), Inches(1.45), Inches(1.1), Inches(0.06), GOLD)
     if num is not None:
         text(s, Inches(12.3), Inches(7.0), Inches(0.8), Inches(0.35), str(num), size=11, color=GRAY,
-             align=PP_ALIGN.RIGHT)
+             align=PP_ALIGN.RIGHT).name = "deck-pagenum"
+
+
+def mark_title(shape):
+    """この箱がページのタイトルだと印を付ける（review.py の「タイトルだけの通し読み」が読む）。
+    header() は自分で付ける。表紙のように header() を使わないページは、タイトルの text() をこれで包む"""
+    shape.name = "deck-title"
+    return shape
 
 
 def footnote(s, t):

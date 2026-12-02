@@ -163,6 +163,11 @@ def _work(tmp_path, slides, dur=2.0):
     return w, pages
 
 
+def _review(args, env=None):
+    return subprocess.run([sys.executable, str(SCRIPTS / "review.py"), *args], capture_output=True, text=True, timeout=120,
+                          env={**os.environ, **(env or {})})
+
+
 def _video(tmp_path, scenes_src, slides=("1", "2", "2", "3")):
     import deckvid
     w, pages = _work(tmp_path, list(slides))
@@ -213,6 +218,7 @@ def test_render_short_mp4(tmp_path):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", "2",
                     str(w / "voice/master.wav")], check=True)
     out = tmp_path / "o.mp4"
+    _review(["skip", str(w), "組み立ての試験。事実は載せていない"])
     r = subprocess.run([sys.executable, str(SCRIPTS / "deckvid.py"), str(w), str(pages), "-", str(out), "--margin", "496"],
                        capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stderr
@@ -375,3 +381,97 @@ def test_superscript_is_tightened_but_integral_is_untouched():
     assert tight["r^2"] <= default["r^2"] * 0.75 and tight["x^2"] < default["x^2"]
     assert 4 <= tight["r^2"] <= 12                             # 詰めすぎて字が付かない・空きすぎない
     assert tight_int.shape == default_int.shape and (tight_int == default_int).all()
+
+
+# ---------------------------------------------------------------- 第三者の確かめ（review.py）
+@pytest.mark.parametrize("src,want", [
+    ("2020年の3,400万から、2億5千万へ", [2020, 3400e4, 2e8, 5e7]),
+    ("約９割、0.07点、90%", [9, 0.07, 90]),
+    ("3つの段階を2人で。GPT-5 と Wan2.2", []),                          # 1 桁の整数と、英字に続く数字は数えない
+    (r"答えは $\pi \approx 3.14$ で、16等分する", [16]),                    # 数式の中は数えない
+])
+def test_review_numbers(src, want):
+    import review
+    assert [v for _, v in review.numbers(src)] == want
+
+
+def test_review_missing_numbers_names_the_place():
+    import review
+    pages = [{"n": 1, "text": "262人に聞いた", "pics": []}]
+    miss = review.missing_numbers(pages, ["2013年の竜王戦だった。", "回答は262人。"], "- 262 人 | 回答の数 | 調査の報告 | https://example.org")
+    assert [(w, t) for w, t, _ in miss] == [("L1", "2013")]
+
+
+def _fact_deck(tmp_path, title="2013年に始まった", body="回答は262人"):
+    import deckkit as K
+    p = K.new_deck()
+    s = K.blank(p)
+    K.header(s, title, None, 1)
+    K.text(s, K.Inches(1), K.Inches(2), K.Inches(8), K.Inches(1), body)
+    out = tmp_path / "fact.pptx"
+    p.save(out)
+    return out
+
+
+@needs_font
+def test_review_reads_title_math_and_skips_page_number(tmp_path):
+    import review
+    out = _fact_deck(tmp_path, r"答えは $S=\pi r^2$", "本文")
+    pg = review.read_deck(str(out))[0]
+    assert pg["title"] == r"答えは $S=\pi r^2$"                         # 画像にした数式入りのタイトルも、元の文字で読める
+    assert pg["text"].splitlines() == [r"答えは $S=\pi r^2$", "本文"]     # ページ番号の「1」は入らない
+    r = _review(["titles", str(out)])
+    assert r.returncode == 0 and "P1" in r.stdout and "$S=" in r.stdout
+
+
+FAKE = ("import json,sys; p=sys.stdin.read(); "
+        "print(json.dumps({'findings':[{'where':'L2','kind':'誤り','problem':'年が違う','fix':'2013年の竜王戦だった。','urls':['https://example.org']}]"
+        " if '2012年の竜王戦' in p else [], 'flow':'通る','missing':[],'summary':'ok'}, ensure_ascii=False))")
+
+
+def test_review_gate_and_settle(tmp_path):
+    """確かめる前は完成を書き出せない（終了コード 8）。指摘を閉じ、直した行を確かめ直すまで止まる"""
+    w, pages = _work(tmp_path, ["1", "2"], dur=1.0)
+    (w / "voice/master.wav").write_bytes(b"RIFF0000")
+    cfg = {"voice": {"lines": [{"text": "回答は262人。"}, {"text": "2012年の竜王戦だった。"}]}}
+    json.dump(cfg, open(w / "config.json", "w"), ensure_ascii=False)
+    deck = _fact_deck(tmp_path)
+    vid = [sys.executable, str(SCRIPTS / "deckvid.py"), str(w), str(pages), "-", str(tmp_path / "o.mp4")]
+    r = subprocess.run(vid, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 8 and "review.py" in r.stderr                  # まだ確かめていない
+
+    env = {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{FAKE}\""}
+    r = _review(["codex", str(w), "--deck", str(deck), "--no-images"], env)
+    assert r.returncode != 0 and "出典の控えが無い" in r.stderr           # 控えが無ければ確かめに出さない
+    (w / "sources.md").write_text("- 262 人 | 回答の数 | 報告 | https://example.org\n- 2013 | 竜王戦の年 | 報道 | https://example.org\n",
+                                  encoding="utf-8")
+    r = _review(["codex", str(w), "--deck", str(deck), "--no-images"], env)
+    assert r.returncode == 3 and "#1 L2 [誤り]" in r.stdout and "2012" in r.stdout    # 指摘 1 件と、控えに無い数字（2012）
+    prompt = (w / "review/run-01/prompt.md").read_text(encoding="utf-8")
+    assert "P1  2013年に始まった" in prompt and "L2. [場面 2] 2012年の竜王戦だった。" in prompt and "- 262 人" in prompt
+
+    cfg["voice"]["lines"][1]["text"] = "2013年の竜王戦だった。"            # 文案どおりに直す
+    json.dump(cfg, open(w / "config.json", "w"), ensure_ascii=False)
+    r = _review(["settle", str(w), "1", "--note", "文案どおりに直した"])
+    assert r.returncode == 3 and "確かめていない行 1 行（2）" in r.stdout   # 指摘は閉じたが、直した行はまだ確かめていない
+    r = _review(["settle", str(w), "--lines", "2"])
+    assert r.returncode != 0 and "--note" in r.stderr                      # 理由なしでは受け入れない
+    r = _review(["codex", str(w), "--only-changed", "--no-images"], env)
+    assert r.returncode == 0 and "確かめは済んでいる" in r.stdout
+    assert "台本の行: 2。" in (w / "review/run-02/prompt.md").read_text(encoding="utf-8")
+    import review
+    assert review.problem(str(w)) is None                                  # 止まり所が開く
+
+    cfg["voice"]["lines"].append({"text": "あとから足した行。"})            # あとから足した行は、また止まる
+    json.dump(cfg, open(w / "config.json", "w"), ensure_ascii=False)
+    assert "確かめていない行 1 行（3）" in review.problem(str(w))
+    r = subprocess.run(vid, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 8 and "確かめていない行" in r.stderr
+    r = _review(["skip", str(w), "試験"])
+    assert r.returncode == 0 and "省いた" in r.stdout
+
+
+def test_review_parses_answer_with_fences():
+    import review
+    d = review._parse('前置き\n```json\n{"findings": [], "flow": "", "missing": [], "summary": "ok"}\n```\n')
+    assert d["summary"] == "ok" and review._parse("読めない答え") is None

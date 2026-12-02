@@ -16,7 +16,9 @@
                            （見つからない語があれば終了コード 3。全場面の各行の終わりのコマを 1 回ずつ描く）
   --margin N               左に N px の余白を空け、縮めたページを右に置く（マスコットのワイプ用。496 で vm layout と合う）
   --crf N                  画質（既定 20、--margin のときは 14）
-  --draft                  声の確認（config の voice.review）が済んでいなくても書き出す（下書き。完成には使わない）"""
+  --draft                  声の確認（config の voice.review）と事実の確認（review.py）が済んでいなくても書き出す
+                           （下書き。完成には使わない）
+完成の書き出しは、声の確認が済むまで終了コード 7、事実の確認（review.py codex → status が 0）が済むまで終了コード 8 で止まる。"""
 import importlib.util
 import json
 import os
@@ -192,6 +194,17 @@ def _gate(work, draft):
         sys.exit(7)
 
 
+def _gate_review(work, draft):
+    """事実の確認（review.py。第三者の Codex に通した記録）が済むまで止める。台本や資料を直すと、直した所がまた未確認になる"""
+    import review
+    why = review.problem(work)
+    if why and draft:
+        print(f"下書き（{why}）", file=sys.stderr)
+    elif why:
+        print(f"ERROR: {why}（一覧は review.py status。下書きなら --draft）", file=sys.stderr)
+        sys.exit(8)
+
+
 def main(argv):
     if len(argv) < 4 or argv[0].startswith("-"):
         sys.exit(__doc__)
@@ -215,6 +228,7 @@ def main(argv):
     t_from = float(args[args.index("--from") + 1]) if "--from" in args else 0.0
     t_to = float(args[args.index("--to") + 1]) if "--to" in args else V.TOTAL
     _gate(work, "--draft" in args or "--from" in args)
+    _gate_review(work, "--draft" in args or "--from" in args)
     master = os.path.join(work, "voice", "master.wav")
     mg = int(args[args.index("--margin") + 1]) if "--margin" in args else 0
     crf = args[args.index("--crf") + 1] if "--crf" in args else ("14" if mg else "20")
