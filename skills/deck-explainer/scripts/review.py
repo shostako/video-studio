@@ -152,8 +152,13 @@ def _h(*parts):
     return hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
-def line_hash(t):
-    return _h(" ".join(t.split()))
+def line_hash(t, scene=None):
+    """行の指紋。字幕の文と、その行で見せる場面（slides.json）。場面の割り当てを変えると、同じ文でも別の図と組むことになるので、確かめ直す"""
+    return _h(" ".join(t.split()), "" if scene is None else str(scene))
+
+
+def line_hashes(lines, scenes):
+    return [line_hash(t, scenes[i] if scenes else None) for i, t in enumerate(lines)]
 
 
 def source_lines(text):
@@ -262,9 +267,9 @@ def check(d, st=None):
     st = st or load(d)
     if st is None:
         return None
-    pages, lines, _, src, notes, lost = _inputs(d, st)
+    pages, lines, scenes, src, notes, lost = _inputs(d, st)
     r = {"skip": st.get("skip"), "notes": notes, "lost": lost,
-         "lines": [i for i, t in enumerate(lines, 1) if line_hash(t) not in st["lines"]],
+         "lines": [i for i, h in enumerate(line_hashes(lines, scenes), 1) if h not in st["lines"]],
          "pages": [p["n"] for p in pages or [] if page_hash(p) not in st["pages"]],
          "open": [f for f in st["findings"] if f["state"] == "open"],
          "nosrc": missing_numbers(pages or [], lines, src) if src is not None else [],
@@ -584,7 +589,7 @@ def cmd_codex(a):
     tp = set(targets[1]) if targets else {p["n"] for p in pages or []}
     for i, t in enumerate(lines, 1):
         if i in tl:
-            st["lines"][line_hash(t)] = n
+            st["lines"][line_hash(t, scenes[i - 1] if scenes else None)] = n
     for p in pages or []:
         if p["n"] in tp:
             st["pages"][page_hash(p)] = n
@@ -668,7 +673,7 @@ def cmd_settle(a):
     for i in ids:
         if i not in by_id:
             sys.exit(f"review: #{i} という指摘は無い")
-    pages, lines = _inputs(a.dir, st)[:2]
+    pages, lines, scenes = _inputs(a.dir, st)[:3]
     ln, pn = _nums(a.lines), _nums(a.pages)
     for i in ln:
         if not 1 <= i <= len(lines):
@@ -681,7 +686,7 @@ def cmd_settle(a):
     for i in ids:
         by_id[i].update(state="settled", note=a.note.strip(), at=_now())
     for i in ln:
-        st["lines"][line_hash(lines[i - 1])] = "settle"
+        st["lines"][line_hash(lines[i - 1], scenes[i - 1] if scenes else None)] = "settle"
         st["accepted"].append({"where": f"L{i}", "text": lines[i - 1], "note": a.note.strip(), "at": _now()})
     for i in pn:
         st["pages"][page_hash(pages[i - 1])] = "settle"

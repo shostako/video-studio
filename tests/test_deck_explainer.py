@@ -464,6 +464,8 @@ def test_review_gate_and_settle(tmp_path):
 
     cfg["voice"]["lines"].append({"text": "あとから足した行。"})            # あとから足した行は、また止まる
     json.dump(cfg, open(w / "config.json", "w"), ensure_ascii=False)
+    json.dump(["1", "2", "2"], open(w / "slides.json", "w"))                # 足した行の場面と時刻も書く
+    json.dump({"lines": [{"start": i * 1.0, "dur": 0.8} for i in range(3)]}, open(w / "voice/timing.json", "w"))
     assert "確かめていない行 1 行（3）" in review.problem(str(w))
     r = subprocess.run(vid, capture_output=True, text=True, timeout=120)
     assert r.returncode == 8 and "確かめていない行" in r.stderr
@@ -708,3 +710,19 @@ def test_review_page_hash_sees_background_and_master(tmp_path):
 
     assert deck("a.pptx", "w.png") == deck("a2.pptx", "w.png") != deck("b.pptx", "k.png")
     assert deck("c.pptx") != deck("d.pptx", master_text="社外秘")
+
+
+def test_review_scene_reassignment_needs_recheck(tmp_path):
+    """行の文が同じでも、見せる場面の割り当て（slides.json）を入れ替えたら、その行は確かめ直す"""
+    import review
+    w = tmp_path / "w"
+    w.mkdir()
+    (w / "sources.md").write_text("- なし\n", encoding="utf-8")
+    json.dump({"voice": {"lines": [{"text": "はじめの行。"}, {"text": "次の行。"}, {"text": "三つ目の行。"}]}}, open(w / "config.json", "w"),
+              ensure_ascii=False)
+    json.dump(["1", "2", "2"], open(w / "slides.json", "w"))
+    fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
+    assert _review(["codex", str(w)], {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""}).returncode == 0
+    assert review.problem(str(w)) is None
+    json.dump(["2", "1", "2"], open(w / "slides.json", "w"))
+    assert "確かめていない行 2 行（1, 2）" in review.problem(str(w))
