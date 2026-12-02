@@ -50,17 +50,31 @@ def kanji_say(text, say, warns, terms=(), spans=False):
     return (out, [(f.pos, f.end) for f in opens]) if spans else out
 
 
+def _watch_in_ref(text, say, terms, watch):
+    """字幕の範囲 watch を、読みの検査の基準の文（reading_check.check_line の ref_span と同じ文）の範囲に写す"""
+    import reading_check as R, say_lint as SL
+    ref = R.reference_text(text, say, terms)
+    if terms:                                        # 用語辞書で置き換える所があれば、基準の文もその形にする（check_line と同じ）
+        import ojt
+        ref = R.apply_terms(ojt.analyze(ref), ref, terms) or ref
+    ops = SL._align(SL._strip_spaces(text)[0], ref)
+    out = [(SL._t2s(ops, x, False), SL._t2s(ops, y, True)) for x, y in watch]
+    return [(x, y) for x, y in out if x is not None and y is not None]
+
+
 def warnings(line, phones, wav, terms=(), watch=()):
     """1 行の声の警告。phones は [[音素, 始め, 終わり], ...]。返り値は [{kind: reading|accent, word, t, end, why}]。
     watch は字幕の範囲（そこに掛かる語は開いていなくても数える）。漢字に戻した候補で、戻した所に掛かる語の警告を数えるため
     （位置で決めるので、同じ語が 2 回出て片方だけ戻したとき、戻していない方は数えない。戻した所が何語にもまたがるときは全部数える）。"""
-    import reading_check as R, accent_check as A, say_lint as SL
+    import reading_check as R, accent_check as A
     text, say = line.get("text", ""), line.get("say")
-    back = [w for w in (SL._strip_spaces(text)[0][a:b] for a, b in watch) if w]    # 漢字に戻した語（字幕の文字）
+    back = _watch_in_ref(text, say, terms, watch) if watch else []    # 漢字に戻した所（読みの基準の文での範囲）
     out = []
     for r in R.check_line(text, say, [p for p, _, _ in phones], terms):
-        # 漢字に戻した語は、1 音だけの違いも数える（漢字だと読み違える語を戻した可能性がある。下限→けげん）
-        near = r["kind"] == "minor" and any(w in r["word"] or r["word"] in w for w in back)
+        # 漢字に戻した語は、1 音だけの違いも数える（漢字だと読み違える語を戻した可能性がある。下限→けげん）。
+        # 位置で決める（同じ語が 2 回出て片方だけ戻したとき、戻していない方の 1 音の違いは数えない）
+        rs = r.get("ref_span")
+        near = r["kind"] == "minor" and rs is not None and any(x < rs[1] and y > rs[0] for x, y in back)
         if r["kind"] != "misread" and not near: continue
         hs = r["h_span"]
         out.append({"kind": "reading", "word": r["word"], "t": phones[hs[0]][1] if hs else None, "end": phones[hs[1]][2] if hs else None,
