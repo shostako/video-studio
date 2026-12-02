@@ -726,3 +726,34 @@ def test_review_scene_reassignment_needs_recheck(tmp_path):
     assert review.problem(str(w)) is None
     json.dump(["2", "1", "2"], open(w / "slides.json", "w"))
     assert "確かめていない行 2 行（1, 2）" in review.problem(str(w))
+
+
+def test_review_scene_to_page_mapping_change_needs_recheck(tmp_path):
+    """行も場面の名前も同じでも、場面とページの対応（pages.json）を入れ替えたら、別の図と組むことになるので確かめ直す"""
+    import deckkit as K
+    import review
+    w = tmp_path / "w"
+    w.mkdir()
+    (w / "sources.md").write_text("- なし\n", encoding="utf-8")
+    json.dump({"voice": {"lines": [{"text": "猫の話。"}, {"text": "犬の話。"}]}}, open(w / "config.json", "w"), ensure_ascii=False)
+    json.dump(["cats", "dogs"], open(w / "slides.json", "w"))
+    p = K.new_deck()
+    for t in ("猫", "犬"):
+        K.header(K.blank(p), t, None, None)
+    deck = tmp_path / "two.pptx"
+    p.save(deck)
+    pages = tmp_path / "pg"
+    pages.mkdir()
+    for n in (1, 2):
+        Image.new("RGB", (1920, 1080), (n * 80,) * 3).save(pages / f"s-{n:02d}.png")
+    json.dump({"pages": [review.page_hash(x) for x in review.read_deck(str(deck))],
+               "png": [review.file_hash(str(pages / f"s-{n:02d}.png")) for n in (1, 2)]}, open(pages / "pages.stamp.json", "w"))
+    json.dump(["cats", "dogs"], open(pages / "pages.json", "w"))
+    fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
+    env = {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""}
+    assert _review(["codex", str(w), "--deck", str(deck), "--pages", str(pages)], env).returncode == 0
+    assert review.problem(str(w), str(pages)) is None
+    json.dump(["dogs", "cats"], open(pages / "pages.json", "w"))            # 名前とページの対応だけを入れ替えた
+    assert "確かめていない行 2 行（1, 2）" in review.problem(str(w), str(pages))
+    assert _review(["codex", str(w), "--pages", str(pages), "--only-changed"], env).returncode == 0
+    assert review.problem(str(w), str(pages)) is None

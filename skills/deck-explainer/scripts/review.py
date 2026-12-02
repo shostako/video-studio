@@ -152,13 +152,26 @@ def _h(*parts):
     return hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
-def line_hash(t, scene=None):
-    """行の指紋。字幕の文と、その行で見せる場面（slides.json）。場面の割り当てを変えると、同じ文でも別の図と組むことになるので、確かめ直す"""
-    return _h(" ".join(t.split()), "" if scene is None else str(scene))
+def scene_pages(pages_dir):
+    """ページごとの場面の名前の表（<ページの置き場>/pages.json）。無ければ None（場面の名前＝ページの番号）"""
+    p = os.path.join(pages_dir, "pages.json") if pages_dir else None
+    return [str(x) for x in json.load(open(p, encoding="utf-8"))] if p and os.path.exists(p) else None
 
 
-def line_hashes(lines, scenes):
-    return [line_hash(t, scenes[i] if scenes else None) for i, t in enumerate(lines)]
+def line_hashes(lines, scenes, pages=None, names=None):
+    """行の指紋。字幕の文、その行で見せる場面（slides.json）、その場面が指すページの中身（pages.json で引く）。
+    文が同じでも、場面の割り当てや、場面とページの対応を変えると別の図と組むことになるので、確かめ直す。
+    引き方は書き出し（dvlib.page_no）と同じ: pages.json に名前があればその番号、無ければ名前が数字ならその番号"""
+    out = []
+    for i, t in enumerate(lines):
+        sc = None if not scenes else str(scenes[i])
+        pg = ""
+        if sc is not None and pages:
+            n = names.index(sc) + 1 if names and sc in names else (int(sc) if sc.isdigit() else None)
+            if n and 1 <= n <= len(pages):
+                pg = page_hash(pages[n - 1])
+        out.append(_h(" ".join(t.split()), "" if sc is None else sc, pg))
+    return out
 
 
 def source_lines(text):
@@ -262,14 +275,15 @@ def _inputs(d, st):
     return pages, lines, scenes, src, notes, lost
 
 
-def check(d, st=None):
+def check(d, st=None, pages_dir=None):
     """今の中身と記録を比べる。{lines, pages, open, nosrc, notes, skip}"""
     st = st or load(d)
     if st is None:
         return None
     pages, lines, scenes, src, notes, lost = _inputs(d, st)
     r = {"skip": st.get("skip"), "notes": notes, "lost": lost,
-         "lines": [i for i, h in enumerate(line_hashes(lines, scenes), 1) if h not in st["lines"]],
+         "lines": [i for i, h in enumerate(line_hashes(lines, scenes, pages, scene_pages(pages_dir or st.get("pages_dir"))), 1)
+                   if h not in st["lines"]],
          "pages": [p["n"] for p in pages or [] if page_hash(p) not in st["pages"]],
          "open": [f for f in st["findings"] if f["state"] == "open"],
          "nosrc": missing_numbers(pages or [], lines, src) if src is not None else [],
@@ -314,7 +328,7 @@ def pages_problem(st, pages_dir):
 def problem(d, pages_dir=None):
     """deckvid.py の止まり所。完成を書き出してよければ None、だめなら理由の文。
     pages_dir を渡すと、書き出しに使うページの絵が、確かめた資料の物かも見る"""
-    r = check(d)
+    r = check(d, pages_dir=pages_dir)
     if r is None:
         return "事実の確認（review.py codex）をまだ通していない"
     if r["skip"]:
@@ -556,6 +570,8 @@ def cmd_codex(a):
         print("注: " + n)
     if pages and not a.pages and not a.no_images:
         sys.exit("review: ページの絵の置き場を --pages で渡す（図の中身を見せるため）。見せないなら --no-images")
+    if a.pages:
+        st["pages_dir"] = os.path.abspath(a.pages)   # 場面とページの対応（pages.json）を、次からもここで引く
     r = check(d, st)
     targets = None
     if a.only_changed:
@@ -587,9 +603,9 @@ def cmd_codex(a):
     # 記録: 今回渡した行とページを「確かめた」にし、指摘を足す
     tl = set(targets[0]) if targets else set(range(1, len(lines) + 1))
     tp = set(targets[1]) if targets else {p["n"] for p in pages or []}
-    for i, t in enumerate(lines, 1):
+    for i, h in enumerate(line_hashes(lines, scenes, pages, scene_pages(st.get("pages_dir"))), 1):
         if i in tl:
-            st["lines"][line_hash(t, scenes[i - 1] if scenes else None)] = n
+            st["lines"][h] = n
     for p in pages or []:
         if p["n"] in tp:
             st["pages"][page_hash(p)] = n
@@ -686,7 +702,7 @@ def cmd_settle(a):
     for i in ids:
         by_id[i].update(state="settled", note=a.note.strip(), at=_now())
     for i in ln:
-        st["lines"][line_hash(lines[i - 1], scenes[i - 1] if scenes else None)] = "settle"
+        st["lines"][line_hashes(lines, scenes, pages, scene_pages(st.get("pages_dir")))[i - 1]] = "settle"
         st["accepted"].append({"where": f"L{i}", "text": lines[i - 1], "note": a.note.strip(), "at": _now()})
     for i in pn:
         st["pages"][page_hash(pages[i - 1])] = "settle"
