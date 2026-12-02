@@ -50,6 +50,7 @@ LibreOffice（`soffice`）、`pdftoppm`（poppler-utils）、BIZ UDゴシック�
 7. **書き出す**: `$PY $D/deckvid.py <作業フォルダ> pages/ scenes.py 出力.mp4`。声の確認が済むまで（終了コード 7）、第三者の確かめが済むまで（終了コード 8）止まる。確認の前に通しで見せるなら `--draft`（下書き）。
 8. **マスコットを付ける（任意）**: 主動画を `--margin 496`（左に余白、ページを縮めて右へ）で書き出し、video-mascot のワイプの型で重ねる（`vm render <作業フォルダ> --mode alpha --no-events --crop face --out out/mascot_face.webm` → `vm layout 主動画.mp4 <作業フォルダ> --style wipe --mascot out/mascot_face.webm --out 出力.mp4 --full [--chapters 章.json]`）。
    - deckvid は声を `PRE` 秒（既定 1.2）遅らせて始める。マスコットの口と揃えるには、声の行の `start` を全部 `PRE` 秒後ろへずらして `vm voice master` を作り直し（承認もやり直し）、`scenes.py` に `PRE = 0` と書く。こうすると deckvid と vm render が同じ声の時刻で揃う。
+   - **BGM を付ける（任意）**: 書き出した動画に `vm bgm`（video-mascot）で重ねる。先に聞き比べ（`--compare`）をユーザーに渡して、曲と大きさを番号で選んでもらう。元の動画は残し、別の名前で出す。
 9. **確かめて渡す**（下）。資料と動画をユーザーの置き場（デスクトップと Google ドライブ）に置き、大きさが一致することを確かめる。
 
 ## Critical: 渡す前に確かめる
