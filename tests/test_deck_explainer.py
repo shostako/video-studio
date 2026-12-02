@@ -768,3 +768,32 @@ def test_review_scene_to_page_mapping_change_needs_recheck(tmp_path):
     st["pages"].reverse()
     json.dump(st, open(pages / "pages.stamp.json", "w"))
     assert "確かめていない行 2 行（1, 2）" in review.problem(str(w), str(pages))
+
+
+def test_review_settle_and_gate_resolve_scene_names_the_same_way(tmp_path):
+    """名前つきの場面: ページの置き場を渡さない settle と、置き場を渡す止まり所が、同じ pages.json（資料の隣）に行き着く"""
+    import deckkit as K
+    import review
+    w = tmp_path / "w"
+    w.mkdir()
+    (w / "sources.md").write_text("- なし\n", encoding="utf-8")
+    json.dump({"voice": {"lines": [{"text": "猫の話。"}, {"text": "犬の話。"}]}}, open(w / "config.json", "w"), ensure_ascii=False)
+    json.dump(["cats", "dogs"], open(w / "slides.json", "w"))
+    p = K.new_deck()
+    for t in ("猫", "犬"):
+        K.header(K.blank(p), t, None, None)
+    deck = w / "two.pptx"
+    p.save(deck)
+    json.dump(["cats", "dogs"], open(w / "pages.json", "w"))                # build が資料の隣に書く表
+    pages = tmp_path / "pg"
+    pages.mkdir()
+    for n in (1, 2):
+        Image.new("RGB", (1920, 1080), (n * 80,) * 3).save(pages / f"s-{n:02d}.png")
+    json.dump({"pages": [review.page_hash(x) for x in review.read_deck(str(deck))],
+               "png": [review.file_hash(str(pages / f"s-{n:02d}.png")) for n in (1, 2)]}, open(pages / "pages.stamp.json", "w"))
+    shutil.copy(w / "pages.json", pages / "pages.json")
+    fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
+    env = {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""}
+    assert _review(["codex", str(w), "--deck", str(deck), "--no-images"], env).returncode == 0   # 置き場を覚えない確かめ方
+    assert review.problem(str(w)) is None
+    assert review.problem(str(w), str(pages)) is None                       # 置き場を渡しても同じ行の指紋になる
