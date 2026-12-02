@@ -53,7 +53,7 @@ def _xml_hash(sh):
 
 
 def _shape_items(shapes):
-    """箱を (上, 左, 種類, 名前, 字の大きさ, 中身) にする。種類は text / table / pic（中身は絵の指紋）/
+    """箱を (上, 左, 種類, 名前, 字の大きさ, 中身) にする。種類は text / table / pic（中身は絵と置き方の指紋）/
     vec（字の無い図形・線・矢印。中身は形と位置と向きの指紋。矢印の向きを変えただけでもページが変わったと分かる）"""
     for sh in shapes:
         if sh.shape_type == 6:                       # グループ
@@ -69,7 +69,8 @@ def _shape_items(shapes):
             if descr and (m or name == "deck-title"):
                 yield top, left, "text", name, float(m.group(1)) if m else 0, descr
             else:
-                yield top, left, "pic", name, 0, hashlib.sha1(sh.image.blob).hexdigest()[:12]
+                # 絵の中身に加えて、置き方（位置・大きさ・回転・反転・切り抜き）も指紋に入れる。同じ絵を回しただけでも変わったと分かる
+                yield top, left, "pic", name, 0, hashlib.sha1(sh.image.blob).hexdigest()[:12] + _xml_hash(sh)
         elif getattr(sh, "has_text_frame", False) and sh.has_text_frame and sh.text_frame.text.strip():
             sizes = [r.font.size.pt for p in sh.text_frame.paragraphs for r in p.runs if r.font.size]
             yield top, left, "text", name, max(sizes, default=0), sh.text_frame.text

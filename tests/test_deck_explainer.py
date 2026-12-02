@@ -544,3 +544,21 @@ def test_review_blocks_when_sources_or_deck_goes_missing(tmp_path):
     assert _review(["sources", str(w), "--sources", str(moved)]).returncode == 0 and review.problem(str(w)) is None
     deck.unlink()
     assert "資料が見つからない" in review.problem(str(w))
+
+
+def test_review_page_hash_sees_picture_rotation(tmp_path):
+    """同じ絵を回しただけ（絵のデータは同じ）でも、ページは変わったと見る"""
+    import review
+    from pptx.util import Inches
+    Image.new("RGB", (200, 80), "black").save(tmp_path / "arrow.png")
+
+    def deck(name, rot):
+        p = pptx.Presentation()
+        s = p.slides.add_slide(p.slide_layouts[6])
+        pic = s.shapes.add_picture(str(tmp_path / "arrow.png"), Inches(1), Inches(1))
+        pic.rotation = rot
+        p.save(tmp_path / name)
+        return review.read_deck(str(tmp_path / name))[0]
+
+    a, a2, b = deck("a.pptx", 0), deck("a2.pptx", 0), deck("b.pptx", 180)
+    assert review.page_hash(a) == review.page_hash(a2) != review.page_hash(b)
