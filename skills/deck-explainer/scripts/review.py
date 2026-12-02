@@ -158,20 +158,30 @@ def scene_pages(pages_dir):
     return [str(x) for x in json.load(open(p, encoding="utf-8"))] if p and os.path.exists(p) else None
 
 
-def line_hashes(lines, scenes, pages=None, names=None):
-    """行の指紋。字幕の文、その行で見せる場面（slides.json）、その場面が指すページの中身（pages.json で引く）。
-    文が同じでも、場面の割り当てや、場面とページの対応を変えると別の図と組むことになるので、確かめ直す。
-    引き方は書き出し（dvlib.page_no）と同じ: pages.json に名前があればその番号、無ければ名前が数字ならその番号"""
+def line_pages(scenes, names, npages, nlines):
+    """行ごとの、見せるページの番号（引けなければ None）。引き方は書き出し（dvlib.page_no）と同じ:
+    pages.json に名前があればその番号、無ければ名前が数字ならその番号"""
     out = []
-    for i, t in enumerate(lines):
-        sc = None if not scenes else str(scenes[i])
-        pg = ""
-        if sc is not None and pages:
+    for i in range(nlines):
+        sc, n = (None if not scenes else str(scenes[i])), None
+        if sc is not None:
             n = names.index(sc) + 1 if names and sc in names else (int(sc) if sc.isdigit() else None)
-            if n and 1 <= n <= len(pages):
-                pg = page_hash(pages[n - 1])
-        out.append(_h(" ".join(t.split()), "" if sc is None else sc, pg))
+            if n is not None and not 1 <= n <= npages:
+                n = None
+        out.append(n)
     return out
+
+
+def line_hashes(lines, scenes, fps=None, names=None):
+    """行の指紋。字幕の文、その行で見せる場面（slides.json）、その場面が指すページの中身（fps＝ページの指紋を順に並べた物）。
+    文が同じでも、場面の割り当て・場面とページの対応・ページの並びを変えると別の図と組むことになるので、確かめ直す"""
+    fps = fps or []
+    lp = line_pages(scenes, names, len(fps), len(lines))
+    return [_h(" ".join(t.split()), "" if not scenes else str(scenes[i]), fps[lp[i] - 1] if lp[i] else "") for i, t in enumerate(lines)]
+
+
+def deck_fps(pages):
+    return [page_hash(p) for p in pages or []]
 
 
 def source_lines(text):
@@ -275,6 +285,15 @@ def _inputs(d, st):
     return pages, lines, scenes, src, notes, lost
 
 
+def _export_fps(pages, pages_dir):
+    """ページの指紋の並び。書き出しに使う絵の置き場が渡されたら、そこの記録（pages.stamp.json）の並びを使う
+    （並べ替えた資料から作った絵で書き出すと、行と組むページが変わるので）。無ければ資料の並び"""
+    p = os.path.join(pages_dir, "pages.stamp.json") if pages_dir else None
+    if p and os.path.exists(p):
+        return json.load(open(p, encoding="utf-8")).get("pages") or deck_fps(pages)
+    return deck_fps(pages)
+
+
 def check(d, st=None, pages_dir=None):
     """今の中身と記録を比べる。{lines, pages, open, nosrc, notes, skip}"""
     st = st or load(d)
@@ -282,8 +301,8 @@ def check(d, st=None, pages_dir=None):
         return None
     pages, lines, scenes, src, notes, lost = _inputs(d, st)
     r = {"skip": st.get("skip"), "notes": notes, "lost": lost,
-         "lines": [i for i, h in enumerate(line_hashes(lines, scenes, pages, scene_pages(pages_dir or st.get("pages_dir"))), 1)
-                   if h not in st["lines"]],
+         "lines": [i for i, h in enumerate(line_hashes(lines, scenes, _export_fps(pages, pages_dir),
+                                                       scene_pages(pages_dir or st.get("pages_dir"))), 1) if h not in st["lines"]],
          "pages": [p["n"] for p in pages or [] if page_hash(p) not in st["pages"]],
          "open": [f for f in st["findings"] if f["state"] == "open"],
          "nosrc": missing_numbers(pages or [], lines, src) if src is not None else [],
@@ -351,7 +370,7 @@ def problem(d, pages_dir=None):
 
 # ---------- 依頼文 ----------
 
-def build_prompt(pages, lines, scenes, src, nosrc, targets, images, focus, today, srcnew=()):
+def build_prompt(pages, lines, scenes, src, nosrc, targets, images, focus, today, srcnew=(), lpages=None):
     L = [f"# 依頼：解説資料と台本を、第三者として確かめる（今日は {today}）", "",
          "日本語で答える。ファイルは書き換えない（読むだけ）。ウェブ検索で、一次資料（論文・公式の発表・公式の文書）と"
          "信頼できる報道に当たって確かめる。あなたの知識より新しい出来事を含むので、日付のある事実は必ず検索する。",
@@ -399,8 +418,10 @@ def build_prompt(pages, lines, scenes, src, nosrc, targets, images, focus, today
     elif pages and any(p["pics"] for p in pages):
         L += ["## 添付の絵", "無い。図の中身は確かめられないので、その旨を summary に書く。", ""]
     if lines:
-        L += ["## 台本（読み上げ。行番号つき）"]
-        L += [f"L{i}. " + (f"[場面 {scenes[i - 1]}] " if scenes else "") + t for i, t in enumerate(lines, 1)]
+        L += ["## 台本（読み上げ。行番号つき。[場面 名前 → P番号] は、その行のあいだ画面に出す資料のページ）"]
+        lp = lpages or [None] * len(lines)
+        L += [f"L{i}. " + (f"[場面 {scenes[i - 1]}" + (f" → P{lp[i - 1]}" if lp[i - 1] else "") + "] " if scenes else "") + t
+              for i, t in enumerate(lines, 1)]
         L += [""]
     return "\n".join(L)
 
@@ -581,7 +602,10 @@ def cmd_codex(a):
             return 0
     nosrc = r["nosrc"]
     _print_nosrc(nosrc)
+    lpages = line_pages(scenes, scene_pages(st.get("pages_dir")), len(pages or []), len(lines))
     page_nums = (targets[1] if targets else [p["n"] for p in pages or []]) if a.pages else []
+    if a.pages and targets:                          # 変わった行と組むページの絵も見せる（行とページの組み合わせを確かめさせる）
+        page_nums = sorted(set(page_nums) | {lpages[i - 1] for i in targets[0] if lpages[i - 1]})
     stale = _stale_pages(a.pages, pages, page_nums) if page_nums else []
     if stale:
         sys.exit(f"review: ページの絵が今の資料と合わない（{_span(stale)} ページ）。pages.py を流し直してから確かめる")
@@ -593,7 +617,7 @@ def cmd_codex(a):
     if focus and os.path.exists(focus):
         focus = open(focus, encoding="utf-8").read()
     prompt = build_prompt(pages, lines, scenes, src, nosrc, targets, images, focus, datetime.date.today().isoformat(),
-                          r["srcnew"] if targets else ())
+                          r["srcnew"] if targets else (), lpages)
     print(f"review: {n} 回目。台本 {len(targets[0]) if targets else len(lines)} 行、"
           f"資料 {len(targets[1]) if targets else len(pages or [])} ページ、絵 {len(images)} 枚を渡す（数分かかる）", flush=True)
     ans, who = run_reviewer(rundir, prompt, [p for _, p in images], a.timeout)
@@ -603,7 +627,7 @@ def cmd_codex(a):
     # 記録: 今回渡した行とページを「確かめた」にし、指摘を足す
     tl = set(targets[0]) if targets else set(range(1, len(lines) + 1))
     tp = set(targets[1]) if targets else {p["n"] for p in pages or []}
-    for i, h in enumerate(line_hashes(lines, scenes, pages, scene_pages(st.get("pages_dir"))), 1):
+    for i, h in enumerate(line_hashes(lines, scenes, deck_fps(pages), scene_pages(st.get("pages_dir"))), 1):
         if i in tl:
             st["lines"][h] = n
     for p in pages or []:
@@ -702,7 +726,7 @@ def cmd_settle(a):
     for i in ids:
         by_id[i].update(state="settled", note=a.note.strip(), at=_now())
     for i in ln:
-        st["lines"][line_hashes(lines, scenes, pages, scene_pages(st.get("pages_dir")))[i - 1]] = "settle"
+        st["lines"][line_hashes(lines, scenes, deck_fps(pages), scene_pages(st.get("pages_dir")))[i - 1]] = "settle"
         st["accepted"].append({"where": f"L{i}", "text": lines[i - 1], "note": a.note.strip(), "at": _now()})
     for i in pn:
         st["pages"][page_hash(pages[i - 1])] = "settle"

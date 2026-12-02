@@ -757,3 +757,14 @@ def test_review_scene_to_page_mapping_change_needs_recheck(tmp_path):
     assert "確かめていない行 2 行（1, 2）" in review.problem(str(w), str(pages))
     assert _review(["codex", str(w), "--pages", str(pages), "--only-changed"], env).returncode == 0
     assert review.problem(str(w), str(pages)) is None
+    prompt = (w / "review/run-02/prompt.md").read_text(encoding="utf-8")
+    assert "L1. [場面 cats → P2] 猫の話。" in prompt and "P1（資料の 1 ページ目）" in prompt    # 組み合わせと、組むページの絵を渡す
+    # 並べ替えた資料から作った絵で書き出す（pages.json は無し、場面は番号）: 行と組むページが変わるので止まる
+    json.dump(["1", "2"], open(w / "slides.json", "w"))
+    (pages / "pages.json").unlink()
+    assert _review(["codex", str(w), "--pages", str(pages), "--only-changed"], env).returncode == 0
+    assert review.problem(str(w), str(pages)) is None
+    st = json.load(open(pages / "pages.stamp.json"))
+    st["pages"].reverse()
+    json.dump(st, open(pages / "pages.stamp.json", "w"))
+    assert "確かめていない行 2 行（1, 2）" in review.problem(str(w), str(pages))
