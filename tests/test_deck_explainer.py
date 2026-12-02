@@ -163,9 +163,9 @@ def _work(tmp_path, slides, dur=2.0):
     return w, pages
 
 
-def _review(args, env=None):
+def _review(args, env=None, cwd=None):
     return subprocess.run([sys.executable, str(SCRIPTS / "review.py"), *args], capture_output=True, text=True, timeout=120,
-                          env={**os.environ, **(env or {})})
+                          env={**os.environ, **(env or {})}, cwd=cwd)
 
 
 def _video(tmp_path, scenes_src, slides=("1", "2", "2", "3")):
@@ -475,3 +475,52 @@ def test_review_parses_answer_with_fences():
     import review
     d = review._parse('前置き\n```json\n{"findings": [], "flow": "", "missing": [], "summary": "ok"}\n```\n')
     assert d["summary"] == "ok" and review._parse("読めない答え") is None
+
+
+def test_review_relative_dir_gives_reviewer_absolute_paths(tmp_path):
+    """作業フォルダを相対パスで渡しても、確かめる役に渡すパス（答えの形・絵）は役の居場所から開ける"""
+    (tmp_path / "w").mkdir()
+    (tmp_path / "w/sources.md").write_text("- なし\n", encoding="utf-8")
+    (tmp_path / "s.txt").write_text("数字の無い行。\n", encoding="utf-8")
+    Image.new("RGB", (1920, 1080), "white").save(tmp_path / "extra.png")
+    fake = ("import json,os; ims=os.environ['DECK_REVIEW_IMAGES'].split(chr(10)); "
+            "ok=os.path.exists(os.environ['DECK_REVIEW_SCHEMA']) and all(os.path.exists(i) for i in ims) and len(ims)==1; "
+            "print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'paths ok' if ok else 'paths broken'}))")
+    r = _review(["codex", "w", "--script", "s.txt", "--image", "extra.png"], {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""},
+                cwd=tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.load(open(tmp_path / "w/review/factcheck.json"))["runs"][0]["summary"] == "paths ok"
+
+
+def test_review_page_hash_sees_arrow_direction(tmp_path):
+    """字の無い図形（矢印）の向きを変えただけでも、ページは変わったと見る"""
+    import review
+    from pptx.util import Inches
+
+    def deck(name, flip):
+        p = pptx.Presentation()
+        s = p.slides.add_slide(p.slide_layouts[6])
+        s.shapes.add_textbox(Inches(1), Inches(1), Inches(3), Inches(1)).text_frame.text = "原因と結果"
+        a, b = (Inches(1), Inches(5)) if not flip else (Inches(5), Inches(1))
+        c = s.shapes.add_connector(1, a, Inches(3), b, Inches(3))
+        c.line.width = Inches(0.05)
+        p.save(tmp_path / name)
+        return review.read_deck(str(tmp_path / name))[0]
+
+    a, a2, b = deck("a.pptx", False), deck("a2.pptx", False), deck("b.pptx", True)
+    assert a["text"] == b["text"] and review.page_hash(a) == review.page_hash(a2) != review.page_hash(b)
+
+
+def test_review_prefers_config_script_over_old_file(tmp_path):
+    """--script で確かめたあと、config.json に台本が入ったら、止まり所は config.json の台本を見る"""
+    import review
+    w = tmp_path / "w"
+    w.mkdir()
+    (w / "sources.md").write_text("- なし\n", encoding="utf-8")
+    (tmp_path / "s.txt").write_text("はじめの行。\n", encoding="utf-8")
+    fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
+    r = _review(["codex", str(w), "--script", str(tmp_path / "s.txt")], {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""})
+    assert r.returncode == 0 and review.problem(str(w)) is None
+    json.dump({"voice": {"lines": [{"text": "はじめの行。"}, {"text": "確かめていない行。"}]}}, open(w / "config.json", "w"),
+              ensure_ascii=False)
+    assert "確かめていない行 1 行（2）" in review.problem(str(w))

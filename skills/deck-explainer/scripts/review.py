@@ -10,7 +10,7 @@
 <フォルダ> は動画の作業フォルダ（config.json の voice.lines が台本）。資料だけを確かめるなら、どのフォルダでもよい。
   --deck 資料.pptx     資料（一度渡すと覚える）
   --sources sources.md 出典の控え（既定は <フォルダ>/sources.md）。1 行に 1 つ、数字・何の数字か・出典名・URL・時点
-  --script 台本.txt    台本を 1 行ずつ書いたファイル（config.json に台本がまだ無いとき）
+  --script 台本.txt    台本を 1 行ずつ書いたファイル。config.json に台本がまだ無い間だけ使う（台本が入ったら config.json を読む）
 codex だけのオプション:
   --pages ページの置き場  pages.py が作ったページの絵（s-01.png …）を見せる。図の中身を確かめさせるのに要る。見せないなら --no-images
   --image 絵.png          追加で見せる絵（動画の途中のコマなど。何枚でも）
@@ -47,8 +47,14 @@ SCHEMA = {
 
 # ---------- 資料と台本を読む ----------
 
+def _xml_hash(sh):
+    from lxml import etree
+    return hashlib.sha1(etree.tostring(sh._element)).hexdigest()[:12]
+
+
 def _shape_items(shapes):
-    """箱を (上, 左, 種類, 名前, 字の大きさ, 中身) にする。種類は text / table / pic（pic の中身は絵の指紋）"""
+    """箱を (上, 左, 種類, 名前, 字の大きさ, 中身) にする。種類は text / table / pic（中身は絵の指紋）/
+    vec（字の無い図形・線・矢印。中身は形と位置と向きの指紋。矢印の向きを変えただけでもページが変わったと分かる）"""
     for sh in shapes:
         if sh.shape_type == 6:                       # グループ
             yield from _shape_items(sh.shapes)
@@ -67,6 +73,8 @@ def _shape_items(shapes):
         elif getattr(sh, "has_text_frame", False) and sh.has_text_frame and sh.text_frame.text.strip():
             sizes = [r.font.size.pt for p in sh.text_frame.paragraphs for r in p.runs if r.font.size]
             yield top, left, "text", name, max(sizes, default=0), sh.text_frame.text
+        else:
+            yield top, left, "vec", name, 0, _xml_hash(sh)
 
 
 def read_deck(path):
@@ -77,26 +85,28 @@ def read_deck(path):
     for n, slide in enumerate(Presentation(path).slides, 1):
         items = sorted(_shape_items(slide.shapes), key=lambda i: (i[0], i[1]))
         items = [i for i in items if not (i[3] == "deck-pagenum" or (i[2] == "text" and i[5].strip() == str(n)))]
-        texts = [i for i in items if i[2] != "pic"]
+        texts = [i for i in items if i[2] in ("text", "table")]
         title = next((i[5] for i in texts if i[3] == "deck-title"), None)
         if title is None:
             sized = [i for i in texts if i[2] == "text" and i[4]]
             title = max(sized, key=lambda i: i[4])[5] if sized else None
         pages.append({"n": n, "title": " ".join(title.split()) if title else None,
-                      "text": "\n".join(i[5] for i in texts), "pics": [i[5] for i in items if i[2] == "pic"]})
+                      "text": "\n".join(i[5] for i in texts), "pics": [i[5] for i in items if i[2] == "pic"],
+                      "vec": [i[5] for i in items if i[2] == "vec"]})
     return pages
 
 
 def read_lines(d, script=None):
-    """台本の行（字幕の文）と、行ごとの場面の名前（slides.json があれば）"""
+    """台本の行（字幕の文）と、行ごとの場面の名前（slides.json があれば）。
+    config.json に台本（voice.lines）があれば、必ずそれを読む（声を作るのはこの台本なので）。
+    script（1 行に 1 つのファイル）は、config.json に台本がまだ無い間だけ使う"""
     lines = []
-    if script:
+    p = os.path.join(d, "config.json")
+    if os.path.exists(p):
+        v = json.load(open(p, encoding="utf-8")).get("voice", {}).get("lines", [])
+        lines = [(x.get("text", "") if isinstance(x, dict) else str(x)).strip() for x in v]
+    if not lines and script and os.path.exists(script):
         lines = [ln.strip() for ln in open(script, encoding="utf-8") if ln.strip()]
-    else:
-        p = os.path.join(d, "config.json")
-        if os.path.exists(p):
-            v = json.load(open(p, encoding="utf-8")).get("voice", {}).get("lines", [])
-            lines = [(x.get("text", "") if isinstance(x, dict) else str(x)).strip() for x in v]
     scenes = None
     p = os.path.join(d, "slides.json")
     if os.path.exists(p):
@@ -114,7 +124,7 @@ def line_hash(t):
 
 
 def page_hash(pg):
-    return _h(" ".join(pg["text"].split()), *pg["pics"])
+    return _h(" ".join(pg["text"].split()), *pg["pics"], "|", *pg.get("vec", []))
 
 
 # ---------- 数字と出典の控え ----------
@@ -194,10 +204,11 @@ def _inputs(d, st):
         else:
             notes.append(f"資料が見つからないので、ページは比べていない: {st['deck']}")
     script = st.get("script")
-    if script and not os.path.exists(script):
-        notes.append(f"台本のファイルが見つからないので、config.json の台本で比べた: {script}")
-        script = None
     lines, scenes = read_lines(d, script)
+    if script and read_lines(d)[0]:
+        notes.append(f"config.json に台本があるので、そちらで比べた（前に渡した台本のファイルは使わない: {script}）")
+    elif script and not os.path.exists(script):
+        notes.append(f"台本のファイルが見つからない: {script}")
     src = None
     sp = st.get("sources") or os.path.join(d, "sources.md")
     if os.path.exists(sp):
@@ -323,6 +334,8 @@ def _parse(text):
 
 def run_reviewer(rundir, prompt, images, timeout):
     """依頼文を渡して、答えの dict を返す。失敗したら (None, 理由)"""
+    rundir = os.path.abspath(rundir)                 # 役は rundir で動くので、渡すパスは全部絶対にする
+    images = [os.path.abspath(p) for p in images]
     open(os.path.join(rundir, "prompt.md"), "w", encoding="utf-8").write(prompt)
     schema = os.path.join(rundir, "schema.json")
     json.dump(SCHEMA, open(schema, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
@@ -453,7 +466,7 @@ def cmd_codex(a):
     nosrc = r["nosrc"]
     _print_nosrc(nosrc)
     n = len(st["runs"]) + 1
-    rundir = os.path.join(d, "review", f"run-{n:02d}")
+    rundir = os.path.abspath(os.path.join(d, "review", f"run-{n:02d}"))
     os.makedirs(rundir, exist_ok=True)
     page_nums = (targets[1] if targets else [p["n"] for p in pages or []]) if a.pages else []
     images = _prep_images(rundir, a.pages, page_nums, a.image or [])
