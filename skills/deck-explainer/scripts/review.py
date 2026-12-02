@@ -387,7 +387,26 @@ def problem(d, pages_dir=None):
 
 # ---------- 依頼文 ----------
 
-def build_prompt(pages, lines, scenes, src, nosrc, targets, images, focus, today, srcnew=(), lpages=None):
+def _prior_section(prior, limit=60):
+    """前の回までの指摘を、依頼文に載せる形にする。開いている物は全部、閉じた物は新しい方から limit 件まで。
+    載せないと、確かめる役は同じ指摘を別の番号で繰り返す（旧PC で、開いた指摘 5 件のまま流し直すと、新しい 5 件のうち 4 件が重複した）"""
+    if not prior:
+        return []
+    cut = lambda t, n: (t[:n] + "…") if len(t) > n else t
+    opened = [f for f in prior if f["state"] == "open"]
+    closed = [f for f in prior if f["state"] != "open"][-limit:]
+    L = ["## 前の回までの指摘（同じ指摘を繰り返さない）",
+         "下の指摘は、もう記録にある。同じ所への同じ指摘は書かない。新しい誤りと、下の「扱い」に誤りがある物だけを書く"
+         "（扱いに異論があるときは、根拠の URL を付けて、どこが誤りかを書く）。"]
+    if opened:
+        L += ["まだ閉じていない指摘:"] + [f"- #{f['id']} {f['where']} [{f['kind']}] {cut(f['problem'], 140)}" for f in opened]
+    if closed:
+        L += ["閉じた指摘と、その扱い:"]
+        L += [f"- #{f['id']} {f['where']} [{f['kind']}] {cut(f['problem'], 90)} → 扱い: {cut(f.get('note') or '', 160)}" for f in closed]
+    return L + [""]
+
+
+def build_prompt(pages, lines, scenes, src, nosrc, targets, images, focus, today, srcnew=(), lpages=None, prior=()):
     L = [f"# 依頼：解説資料と台本を、第三者として確かめる（今日は {today}）", "",
          "日本語で答える。ファイルは書き換えない（読むだけ）。ウェブ検索で、一次資料（論文・公式の発表・公式の文書）と"
          "信頼できる報道に当たって確かめる。あなたの知識より新しい出来事を含むので、日付のある事実は必ず検索する。",
@@ -411,6 +430,7 @@ def build_prompt(pages, lines, scenes, src, nosrc, targets, images, focus, today
             L += [f"- {ln}" for ln in srcnew] + [""]
     if focus:
         L += ["## 特に見てほしい所", focus.strip(), ""]
+    L += _prior_section(list(prior))
     L += ["## 答えの形",
           "findings に、問題のある所だけを 1 件ずつ書く。問題の無い行やページは書かない。",
           "- where: 台本の 12 行目なら L12、資料の 4 ページ目なら P4、全体の話なら ALL。1 件に 1 か所。",
@@ -644,7 +664,7 @@ def cmd_codex(a):
     if focus and os.path.exists(focus):
         focus = open(focus, encoding="utf-8").read()
     prompt = build_prompt(pages, lines, scenes, src, nosrc, targets, images, focus, datetime.date.today().isoformat(),
-                          r["srcnew"] if targets else (), lpages)
+                          r["srcnew"] if targets else (), lpages, st["findings"])
     print(f"review: {n} 回目。台本 {len(targets[0]) if targets else len(lines)} 行、"
           f"資料 {len(targets[1]) if targets else len(pages or [])} ページ、絵 {len(images)} 枚を渡す（数分かかる）", flush=True)
     ans, who = run_reviewer(rundir, prompt, [p for _, p in images], a.timeout)
