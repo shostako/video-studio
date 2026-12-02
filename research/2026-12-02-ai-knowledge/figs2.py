@@ -639,7 +639,7 @@ def fig_6b(t, S):
         gi = Image.fromarray(g)
         cv.paste(gi, x0, 86)
         cv.text(x0 + 220, 96, "OpenAI", 34, INK, True, "la", a)
-        cv.text(x0 + 220, 146, f"同時に AIエージェント 約 {n:,}", 24, RED, True, "la", a)
+        cv.text(x0 + 220, 146, f"同時に AIエージェント 約 {n:,}", 22, RED, True, "la", a)   # 24 だと隣の列の丸に触れる
         cv.text(x0 + 220, 186, "開始から約88時間で到達", 26, RED, True, "la", a)
         cv.text(x0 + 220, 222, "形式化と検査に、さらに17時間", 22, GRAY, False, "la", a)
         cv.text(x0 + 220, 258, "外から滑らかな力を加えた", 24, INK, False, "la", a)
