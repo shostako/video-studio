@@ -797,3 +797,5 @@ def test_review_settle_and_gate_resolve_scene_names_the_same_way(tmp_path):
     assert _review(["codex", str(w), "--deck", str(deck), "--no-images"], env).returncode == 0   # 置き場を覚えない確かめ方
     assert review.problem(str(w)) is None
     assert review.problem(str(w), str(pages)) is None                       # 置き場を渡しても同じ行の指紋になる
+    (pages / "pages.json").unlink()                                         # 置き場の表を消すと、書き出しは名前を引けない
+    assert "確かめていない行 2 行（1, 2）" in review.problem(str(w), str(pages))   # 資料の隣の表では通さない（書き出しと同じ引き方）

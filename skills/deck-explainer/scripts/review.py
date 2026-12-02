@@ -159,10 +159,14 @@ def scene_pages(pages_dir):
 
 
 def names_for(d, st, pages_dir=None):
-    """場面の名前の表を引く。順に: 渡されたページの置き場 → 前に確かめに使ったページの置き場 → 資料の隣（build が書く所）→ 作業フォルダ。
-    記録を付けるとき（置き場を渡さない）と書き出すとき（置き場を渡す）で、同じ表に行き着くようにする"""
+    """場面の名前の表を引く。
+    書き出すページの置き場が渡されたら、そこの pages.json だけを見る（書き出しと同じ。無ければ場面の名前＝ページの番号）。
+    渡されないとき（settle・status・絵を見せない確かめ）は、前に確かめに使った置き場 → 資料の隣（build が書く所）→ 作業フォルダ、の順に探す。
+    置き場の pages.json は資料の隣の物の写しなので、ふつうは同じ表に行き着く。置き場に写し忘れると、書き出しの止まり所で行が未確認になる"""
+    if pages_dir:
+        return scene_pages(pages_dir)
     deck = st.get("deck")
-    for c in (pages_dir, st.get("pages_dir"), os.path.dirname(deck) if deck else None, d):
+    for c in (st.get("pages_dir"), os.path.dirname(deck) if deck else None, d):
         names = scene_pages(c)
         if names:
             return names
