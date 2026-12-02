@@ -105,14 +105,16 @@ def music_graph(n, xf, need, gain_db, fade_in, fade_out, carve=True, skip=0.0, f
 
 
 def mix_graph(duck=0.0, narr="0:a", bgm="bgm", out="a"):
-    """ナレーション（大きさは変えない。モノラルなら左右に同じ音）と BGM を重ねる"""
-    f = [f"[{narr}]aresample=48000,aformat=sample_fmts=fltp,pan=stereo|c0=c0|c1={{c1}}[na]"]
+    """ナレーション（大きさは変えない。モノラルなら左右に同じ音）と BGM を重ねる。
+    長さは BGM（動画の長さに切ってある）で決める。ナレーションの音が動画より先に終わる動画（vm layout --full など）でも、
+    終わりの絵の間 BGM が流れて消えていくように、ナレーションの後ろを無音で伸ばす"""
+    f = [f"[{narr}]aresample=48000,aformat=sample_fmts=fltp,pan=stereo|c0=c0|c1={{c1}},apad[na]"]
     if duck > 0:
         ratio = max(2, round(10 ** (duck / 20) * 2))
         f += ["[na]asplit=2[na1][key]", f"[{bgm}][key]sidechaincompress=threshold=0.03:ratio={ratio}:attack=30:release=600[bd]",
-              f"[na1][bd]amix=inputs=2:normalize=0:duration=first,alimiter=limit={LIMIT}:level=false[{out}]"]
+              f"[na1][bd]amix=inputs=2:normalize=0:duration=shortest,alimiter=limit={LIMIT}:level=false[{out}]"]
     else:
-        f.append(f"[na][{bgm}]amix=inputs=2:normalize=0:duration=first,alimiter=limit={LIMIT}:level=false[{out}]")
+        f.append(f"[na][{bgm}]amix=inputs=2:normalize=0:duration=shortest,alimiter=limit={LIMIT}:level=false[{out}]")
     return f
 
 

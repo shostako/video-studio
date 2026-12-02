@@ -47,7 +47,7 @@ def test_music_graph_chains_crossfades_and_fades():
 
 def test_mix_graph_keeps_narration_and_can_duck():
     plain = ";".join(bgm.mix_graph())
-    assert "amix=inputs=2:normalize=0:duration=first" in plain and "sidechaincompress" not in plain
+    assert "apad" in plain and "amix=inputs=2:normalize=0:duration=shortest" in plain and "sidechaincompress" not in plain
     assert "volume" not in plain                                              # ナレーションの大きさは変えない
     assert "sidechaincompress" in ";".join(bgm.mix_graph(duck=6))
 
@@ -112,3 +112,18 @@ def test_compare_and_mix_use_the_same_music_gain(tmp_path, monkeypatch):
     assert bgm.main([str(v), "--compare", str(m), "--out", str(tmp_path / "c.mp3"), "--from", "0", "--len", "2", "--levels=-20"]) == 0
     assert bgm.main([str(v), str(m), "--out", str(tmp_path / "o.mp4"), "--level", "-20"]) == 0
     assert len(gains) == 2 and gains[0] == gains[1]
+
+
+@needs_ffmpeg
+def test_bgm_keeps_playing_after_narration_ends(tmp_path):
+    """ナレーションの音が動画より先に終わっても、BGM は動画の終わりまで流れて消えていく"""
+    v, m, out = tmp_path / "v.mp4", tmp_path / "m.wav", tmp_path / "o.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=320x180:r=10:d=10",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=5",        # 音は 5 秒、絵は 10 秒
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-ac", "1", "-c:a", "aac", str(v)], check=True)
+    _tone(m, 220, 20, stereo=True)
+    assert bgm.main([str(v), str(m), "--out", str(out), "--level", "-10", "--fade-out", "1"]) == 0
+    d = float(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0", str(out)],
+                             capture_output=True, text=True).stdout)
+    assert d > 9.5                                                           # 音が動画の終わりまである
+    assert bgm.loudness(str(out), ss=6, t=2)[0] > -60                        # ナレーションが終わったあとも BGM が鳴っている
