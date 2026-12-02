@@ -43,4 +43,7 @@ else
   say "     別の場所なら DECK_FONT_R・DECK_FONT_B で字形のファイルを指す"
   ok=0
 fi
+# 第三者の確かめ（review.py codex）に使う。無くても資料と動画は作れるが、完成の書き出しは確かめが済むまで止まる
+if command -v codex >/dev/null 2>&1 || ls "$HOME"/.nvm/versions/node/*/bin/codex >/dev/null 2>&1; then say "ok   codex（第三者の確かめ）"
+else say "注   codex が無い（review.py codex に要る。npm i -g @openai/codex のあと codex login。別の道具を使うなら DECK_REVIEW_CMD）"; fi
 [ $ok -eq 1 ] && say "deck-explainer: 準備 OK" || { say "deck-explainer: 足りない物がある"; exit 1; }

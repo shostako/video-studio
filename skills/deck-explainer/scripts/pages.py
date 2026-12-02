@@ -3,8 +3,10 @@
   2. LibreOffice の和欧文の自動の隙間を切って PDF にする（noautospace）
   3. 各ページを 1920×1080 の PNG にする（s-01.png, s-02.png …。ページが 9 枚以下でも 2 桁）
   4. 一覧の絵 grid.png（3 列、縮小）を作る。目で全ページを見るとき用
+  5. ページのタイトルだけを順に出す（review.py titles と同じ）。タイトルだけ読んで話が通るかを見る
 使い方: pages.py <資料.pptx> <出力フォルダ> [--width 1920] [--no-lint]"""
 import glob
+import json
 import os
 import shutil
 import subprocess
@@ -13,6 +15,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import decklint  # noqa: E402
 import noautospace  # noqa: E402
+import review  # noqa: E402
 
 
 def make_grid(pngs, out, cols=3, w=640):
@@ -56,7 +59,12 @@ def main(argv):
             os.replace(p, q)
     pngs = [os.path.join(outdir, f"s-{i:02d}.png") for i in range(1, len(pngs) + 1)]
     make_grid(pngs, os.path.join(outdir, "grid.png"))
+    # どの資料から作った絵かを残す（review.py が、資料より古い絵を確かめに出さないように見る）
+    with open(os.path.join(outdir, "pages.stamp.json"), "w", encoding="utf-8") as f:
+        json.dump({"deck": os.path.abspath(src), "pages": [review.page_hash(p) for p in review.read_deck(src)],
+                   "png": [review.file_hash(p) for p in pngs]}, f)
     print(f"pages: {len(pngs)} 枚 → {outdir}（一覧 grid.png）")
+    review.cmd_titles(type("A", (), {"deck": src}))
     return 0
 
 

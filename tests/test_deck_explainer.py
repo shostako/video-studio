@@ -163,6 +163,11 @@ def _work(tmp_path, slides, dur=2.0):
     return w, pages
 
 
+def _review(args, env=None, cwd=None):
+    return subprocess.run([sys.executable, str(SCRIPTS / "review.py"), *args], capture_output=True, text=True, timeout=120,
+                          env={**os.environ, **(env or {})}, cwd=cwd)
+
+
 def _video(tmp_path, scenes_src, slides=("1", "2", "2", "3")):
     import deckvid
     w, pages = _work(tmp_path, list(slides))
@@ -213,6 +218,7 @@ def test_render_short_mp4(tmp_path):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", "2",
                     str(w / "voice/master.wav")], check=True)
     out = tmp_path / "o.mp4"
+    _review(["skip", str(w), "組み立ての試験。事実は載せていない"])
     r = subprocess.run([sys.executable, str(SCRIPTS / "deckvid.py"), str(w), str(pages), "-", str(out), "--margin", "496"],
                        capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stderr
@@ -375,3 +381,390 @@ def test_superscript_is_tightened_but_integral_is_untouched():
     assert tight["r^2"] <= default["r^2"] * 0.75 and tight["x^2"] < default["x^2"]
     assert 4 <= tight["r^2"] <= 12                             # 詰めすぎて字が付かない・空きすぎない
     assert tight_int.shape == default_int.shape and (tight_int == default_int).all()
+
+
+# ---------------------------------------------------------------- 第三者の確かめ（review.py）
+@pytest.mark.parametrize("src,want", [
+    ("2020年の3,400万から、2億5千万へ", [2020, 3400e4, 2e8, 5e7]),
+    ("約９割、0.07点、90%", [9, 0.07, 90]),
+    ("3つの段階を2人で。GPT-5 と Wan2.2", []),                          # 1 桁の整数と、英字に続く数字は数えない
+    (r"答えは $\pi \approx 3.14$ で、16等分する", [16]),                    # 数式の中は数えない
+])
+def test_review_numbers(src, want):
+    import review
+    assert [v for _, v in review.numbers(src)] == want
+
+
+def test_review_missing_numbers_names_the_place():
+    import review
+    pages = [{"n": 1, "text": "262人に聞いた", "pics": []}]
+    miss = review.missing_numbers(pages, ["2013年の竜王戦だった。", "回答は262人。"], "- 262 人 | 回答の数 | 調査の報告 | https://example.org")
+    assert [(w, t) for w, t, _ in miss] == [("L1", "2013")]
+
+
+def _fact_deck(tmp_path, title="2013年に始まった", body="回答は262人"):
+    import deckkit as K
+    p = K.new_deck()
+    s = K.blank(p)
+    K.header(s, title, None, 1)
+    K.text(s, K.Inches(1), K.Inches(2), K.Inches(8), K.Inches(1), body)
+    out = tmp_path / "fact.pptx"
+    p.save(out)
+    return out
+
+
+@needs_font
+def test_review_reads_title_math_and_skips_page_number(tmp_path):
+    import review
+    out = _fact_deck(tmp_path, r"答えは $S=\pi r^2$", "本文")
+    pg = review.read_deck(str(out))[0]
+    assert pg["title"] == r"答えは $S=\pi r^2$"                         # 画像にした数式入りのタイトルも、元の文字で読める
+    assert pg["text"].splitlines() == [r"答えは $S=\pi r^2$", "本文"]     # ページ番号の「1」は入らない
+    r = _review(["titles", str(out)])
+    assert r.returncode == 0 and "P1" in r.stdout and "$S=" in r.stdout
+
+
+FAKE = ("import json,sys; p=sys.stdin.read(); "
+        "print(json.dumps({'findings':[{'where':'L2','kind':'誤り','problem':'年が違う','fix':'2013年の竜王戦だった。','urls':['https://example.org']}]"
+        " if '2012年の竜王戦' in p else [], 'flow':'通る','missing':[],'summary':'ok'}, ensure_ascii=False))")
+
+
+def test_review_gate_and_settle(tmp_path):
+    """確かめる前は完成を書き出せない（終了コード 8）。指摘を閉じ、直した行を確かめ直すまで止まる"""
+    w, pages = _work(tmp_path, ["1", "2"], dur=1.0)
+    (w / "voice/master.wav").write_bytes(b"RIFF0000")
+    cfg = {"voice": {"lines": [{"text": "回答は262人。"}, {"text": "2012年の竜王戦だった。"}]}}
+    json.dump(cfg, open(w / "config.json", "w"), ensure_ascii=False)
+    deck = _fact_deck(tmp_path)
+    vid = [sys.executable, str(SCRIPTS / "deckvid.py"), str(w), str(pages), "-", str(tmp_path / "o.mp4")]
+    r = subprocess.run(vid, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 8 and "review.py" in r.stderr                  # まだ確かめていない
+
+    env = {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{FAKE}\""}
+    r = _review(["codex", str(w), "--deck", str(deck), "--no-images"], env)
+    assert r.returncode != 0 and "出典の控えが無い" in r.stderr           # 控えが無ければ確かめに出さない
+    (w / "sources.md").write_text("- 262 人 | 回答の数 | 報告 | https://example.org\n- 2013 | 竜王戦の年 | 報道 | https://example.org\n",
+                                  encoding="utf-8")
+    r = _review(["codex", str(w), "--deck", str(deck), "--no-images"], env)
+    assert r.returncode == 3 and "#1 L2 [誤り]" in r.stdout and "2012" in r.stdout    # 指摘 1 件と、控えに無い数字（2012）
+    prompt = (w / "review/run-01/prompt.md").read_text(encoding="utf-8")
+    assert "P1  2013年に始まった" in prompt and "L2. [場面 2] 2012年の竜王戦だった。" in prompt and "- 262 人" in prompt
+
+    cfg["voice"]["lines"][1]["text"] = "2013年の竜王戦だった。"            # 文案どおりに直す
+    json.dump(cfg, open(w / "config.json", "w"), ensure_ascii=False)
+    r = _review(["settle", str(w), "1", "--note", "文案どおりに直した"])
+    assert r.returncode == 3 and "確かめていない行 1 行（2）" in r.stdout   # 指摘は閉じたが、直した行はまだ確かめていない
+    r = _review(["settle", str(w), "--lines", "2"])
+    assert r.returncode != 0 and "--note" in r.stderr                      # 理由なしでは受け入れない
+    r = _review(["codex", str(w), "--only-changed", "--no-images"], env)
+    assert r.returncode == 0 and "確かめは済んでいる" in r.stdout
+    assert "台本の行: 2。" in (w / "review/run-02/prompt.md").read_text(encoding="utf-8")
+    import review
+    assert review.problem(str(w)) is None                                  # 止まり所が開く
+
+    cfg["voice"]["lines"].append({"text": "あとから足した行。"})            # あとから足した行は、また止まる
+    json.dump(cfg, open(w / "config.json", "w"), ensure_ascii=False)
+    json.dump(["1", "2", "2"], open(w / "slides.json", "w"))                # 足した行の場面と時刻も書く
+    json.dump({"lines": [{"start": i * 1.0, "dur": 0.8} for i in range(3)]}, open(w / "voice/timing.json", "w"))
+    assert "確かめていない行 1 行（3）" in review.problem(str(w))
+    r = subprocess.run(vid, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 8 and "確かめていない行" in r.stderr
+    r = _review(["skip", str(w), "試験"])
+    assert r.returncode == 0 and "省いた" in r.stdout
+
+
+def test_review_parses_answer_with_fences():
+    import review
+    d = review._parse('前置き\n```json\n{"findings": [], "flow": "", "missing": [], "summary": "ok"}\n```\n')
+    assert d["summary"] == "ok" and review._parse("読めない答え") is None
+
+
+def test_review_relative_dir_gives_reviewer_absolute_paths(tmp_path):
+    """作業フォルダを相対パスで渡しても、確かめる役に渡すパス（答えの形・絵）は役の居場所から開ける"""
+    (tmp_path / "w").mkdir()
+    (tmp_path / "w/sources.md").write_text("- なし\n", encoding="utf-8")
+    (tmp_path / "s.txt").write_text("数字の無い行。\n", encoding="utf-8")
+    Image.new("RGB", (1920, 1080), "white").save(tmp_path / "extra.png")
+    fake = ("import json,os; ims=os.environ['DECK_REVIEW_IMAGES'].split(chr(10)); "
+            "ok=os.path.exists(os.environ['DECK_REVIEW_SCHEMA']) and all(os.path.exists(i) for i in ims) and len(ims)==1; "
+            "print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'paths ok' if ok else 'paths broken'}))")
+    r = _review(["codex", "w", "--script", "s.txt", "--image", "extra.png"], {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""},
+                cwd=tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.load(open(tmp_path / "w/review/factcheck.json"))["runs"][0]["summary"] == "paths ok"
+
+
+def test_review_page_hash_sees_arrow_direction(tmp_path):
+    """字の無い図形（矢印）の向きを変えただけでも、ページは変わったと見る"""
+    import review
+    from pptx.util import Inches
+
+    def deck(name, flip):
+        p = pptx.Presentation()
+        s = p.slides.add_slide(p.slide_layouts[6])
+        s.shapes.add_textbox(Inches(1), Inches(1), Inches(3), Inches(1)).text_frame.text = "原因と結果"
+        a, b = (Inches(1), Inches(5)) if not flip else (Inches(5), Inches(1))
+        c = s.shapes.add_connector(1, a, Inches(3), b, Inches(3))
+        c.line.width = Inches(0.05)
+        p.save(tmp_path / name)
+        return review.read_deck(str(tmp_path / name))[0]
+
+    a, a2, b = deck("a.pptx", False), deck("a2.pptx", False), deck("b.pptx", True)
+    assert a["text"] == b["text"] and review.page_hash(a) == review.page_hash(a2) != review.page_hash(b)
+
+
+def test_review_prefers_config_script_over_old_file(tmp_path):
+    """--script で確かめたあと、config.json に台本が入ったら、止まり所は config.json の台本を見る"""
+    import review
+    w = tmp_path / "w"
+    w.mkdir()
+    (w / "sources.md").write_text("- なし\n", encoding="utf-8")
+    (tmp_path / "s.txt").write_text("はじめの行。\n", encoding="utf-8")
+    fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
+    r = _review(["codex", str(w), "--script", str(tmp_path / "s.txt")], {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""})
+    assert r.returncode == 0 and review.problem(str(w)) is None
+    json.dump({"voice": {"lines": [{"text": "はじめの行。"}, {"text": "確かめていない行。"}]}}, open(w / "config.json", "w"),
+              ensure_ascii=False)
+    assert "確かめていない行 1 行（2）" in review.problem(str(w))
+
+
+def test_review_blocks_when_sources_or_deck_goes_missing(tmp_path):
+    """確かめたあとで出典の控えや資料が消えたら、比べられないので通さない。渡し直せば戻る"""
+    import review
+    w = tmp_path / "w"
+    w.mkdir()
+    src = tmp_path / "sources.md"
+    src.write_text("- 262 人 | 回答の数 | 報告 | https://example.org\n", encoding="utf-8")
+    deck = _fact_deck(tmp_path, "回答は262人", "本文")
+    fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
+    r = _review(["codex", str(w), "--deck", str(deck), "--sources", str(src), "--no-images"],
+                {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""})
+    assert r.returncode == 0 and review.problem(str(w)) is None
+    moved = tmp_path / "moved.md"
+    src.rename(moved)
+    assert "出典の控えが見つからない" in review.problem(str(w))
+    assert _review(["sources", str(w), "--sources", str(moved)]).returncode == 0 and review.problem(str(w)) is None
+    deck.unlink()
+    assert "資料が見つからない" in review.problem(str(w))
+
+
+def test_review_page_hash_sees_picture_rotation(tmp_path):
+    """同じ絵を回しただけ（絵のデータは同じ）でも、ページは変わったと見る"""
+    import review
+    from pptx.util import Inches
+    Image.new("RGB", (200, 80), "black").save(tmp_path / "arrow.png")
+
+    def deck(name, rot):
+        p = pptx.Presentation()
+        s = p.slides.add_slide(p.slide_layouts[6])
+        pic = s.shapes.add_picture(str(tmp_path / "arrow.png"), Inches(1), Inches(1))
+        pic.rotation = rot
+        p.save(tmp_path / name)
+        return review.read_deck(str(tmp_path / name))[0]
+
+    a, a2, b = deck("a.pptx", 0), deck("a2.pptx", 0), deck("b.pptx", 180)
+    assert review.page_hash(a) == review.page_hash(a2) != review.page_hash(b)
+
+
+def test_review_page_hash_sees_chart_values(tmp_path):
+    """グラフの数値だけを変えても、ページは変わったと見る（数値は図形とは別の部品にある）"""
+    import review
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches
+
+    def deck(name, v):
+        p = pptx.Presentation()
+        s = p.slides.add_slide(p.slide_layouts[6])
+        cd = CategoryChartData()
+        cd.categories = ["前", "後"]
+        cd.add_series("質", (1.0, v))
+        s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(6), Inches(4), cd)
+        p.save(tmp_path / name)
+        return review.read_deck(str(tmp_path / name))[0]
+
+    a, a2, b = deck("a.pptx", 2.0), deck("a2.pptx", 2.0), deck("b.pptx", 3.0)
+    assert review.page_hash(a) == review.page_hash(a2) != review.page_hash(b)
+
+
+def test_review_page_hash_sees_group_rotation(tmp_path):
+    """グループごと回した図（回転はグループの側に付く）でも、ページは変わったと見る"""
+    import review
+    from pptx.util import Inches
+
+    def deck(name, rot):
+        p = pptx.Presentation()
+        s = p.slides.add_slide(p.slide_layouts[6])
+        g = s.shapes.add_group_shape()
+        g.shapes.add_connector(1, Inches(1), Inches(3), Inches(5), Inches(3))
+        g.rotation = rot
+        p.save(tmp_path / name)
+        return review.read_deck(str(tmp_path / name))[0]
+
+    a, a2, b = deck("a.pptx", 0), deck("a2.pptx", 0), deck("b.pptx", 180)
+    assert review.page_hash(a) == review.page_hash(a2) != review.page_hash(b)
+
+
+def test_review_source_ledger_change_needs_recheck(tmp_path):
+    """確かめのあとで出典の控えに行を足したら、その行を確かめるまで通さない（数字を足すだけで照合を通させない）"""
+    import review
+    w = tmp_path / "w"
+    w.mkdir()
+    (w / "sources.md").write_text("- 262 人 | 回答の数 | 報告 | https://example.org\n", encoding="utf-8")
+    json.dump({"voice": {"lines": [{"text": "回答は262人。"}, {"text": "2013年の竜王戦だった。"}]}}, open(w / "config.json", "w"),
+              ensure_ascii=False)
+    fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
+    env = {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""}
+    assert _review(["codex", str(w)], env).returncode == 3
+    assert "出典の控えに無い数字 1 個" in review.problem(str(w))
+    with open(w / "sources.md", "a", encoding="utf-8") as f:
+        f.write("- 2013 | 竜王戦の年 | 関係の無いページ | https://example.org/unrelated\n")
+    assert "足した・変えた出典の控え 1 行" in review.problem(str(w))        # 数字は控えに入ったが、足した行はまだ確かめていない
+    r = _review(["codex", str(w), "--only-changed"], env)
+    assert r.returncode == 0 and "- 2013 | 竜王戦の年" in (w / "review/run-02/prompt.md").read_text(encoding="utf-8").split("足した・変えた行")[1]
+    assert review.problem(str(w)) is None
+    with open(w / "sources.md", "a", encoding="utf-8") as f:
+        f.write("（書式の直し）\n")
+    assert review.problem(str(w)) is not None
+    assert _review(["settle", str(w), "--sources", "--note", "書式を直しただけ"]).returncode == 0
+
+
+def test_review_rejects_page_images_older_than_deck(tmp_path):
+    """資料を直したあと、絵を作り直さずに確かめに出すと止まる（役が古い図を見て、新しい資料が確かめ済みになるのを防ぐ）"""
+    import review
+    w = tmp_path / "w"
+    w.mkdir()
+    (w / "sources.md").write_text("- 262 人、2013 | 回答の数、年 | 報告 | https://example.org\n", encoding="utf-8")
+    deck = _fact_deck(tmp_path, "2013年に始まった", "回答は262人")
+    pages = tmp_path / "pg"
+    pages.mkdir()
+    Image.new("RGB", (1920, 1080), "white").save(pages / "s-01.png")
+    json.dump({"pages": [review.page_hash(p) for p in review.read_deck(str(deck))],
+               "png": [review.file_hash(str(pages / "s-01.png"))]}, open(pages / "pages.stamp.json", "w"))
+    fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
+    env = {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""}
+    assert _review(["codex", str(w), "--deck", str(deck), "--pages", str(pages)], env).returncode == 0
+    deck2 = _fact_deck(tmp_path, "2013年に始まった", "回答は262人だった")            # 資料を直したが、絵はそのまま
+    r = _review(["codex", str(w), "--deck", str(deck2), "--pages", str(pages), "--only-changed"], env)
+    assert r.returncode != 0 and "pages.py を流し直して" in r.stderr
+    assert "確かめていないページ 1 枚" in review.problem(str(w))                  # 確かめ済みにはなっていない
+
+
+def test_review_gate_checks_the_pages_being_exported(tmp_path):
+    """書き出しに使うページの絵が、確かめた資料の物でなければ止まる（台本だけ確かめた・別の資料の絵・あとで差し替えた絵）"""
+    import review
+    w = tmp_path / "w"
+    w.mkdir()
+    (w / "sources.md").write_text("- 262 人、2013 | 回答の数、年 | 報告 | https://example.org\n", encoding="utf-8")
+    json.dump({"voice": {"lines": [{"text": "回答は262人。"}]}}, open(w / "config.json", "w"), ensure_ascii=False)
+    fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
+    env = {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""}
+    deck = _fact_deck(tmp_path, "2013年に始まった", "回答は262人")
+    pages = tmp_path / "pg"
+    pages.mkdir()
+    Image.new("RGB", (1920, 1080), "white").save(pages / "s-01.png")
+
+    def stamp(d):
+        json.dump({"pages": [review.page_hash(p) for p in review.read_deck(str(d))],
+                   "png": [review.file_hash(str(pages / "s-01.png"))]}, open(pages / "pages.stamp.json", "w"))
+
+    assert _review(["codex", str(w)], env).returncode == 0                 # 台本だけを確かめた（資料は渡していない）
+    assert review.problem(str(w)) is None
+    assert "記録が無い" in review.problem(str(w), str(pages))               # 絵の出どころが分からない
+    stamp(deck)
+    assert "確かめていない資料から作ったページの絵 1 枚" in review.problem(str(w), str(pages))
+    assert _review(["codex", str(w), "--deck", str(deck), "--pages", str(pages), "--only-changed"], env).returncode == 0
+    assert review.problem(str(w), str(pages)) is None                       # 資料も確かめたので通る
+    Image.new("RGB", (1920, 1080), "gray").save(pages / "s-02.png")         # 記録に無い絵を足した
+    assert "記録に無いページの絵 1 枚（2）" in review.problem(str(w), str(pages))
+    (pages / "s-02.png").unlink()
+    Image.new("RGB", (1920, 1080), "black").save(pages / "s-01.png")        # 絵をあとで差し替えた
+    assert "変わったページの絵 1 枚" in review.problem(str(w), str(pages))
+    deck2 = _fact_deck(tmp_path, "2013年に始まった", "回答は262人だった")
+    json.dump({"pages": [review.page_hash(p) for p in review.read_deck(str(deck2))],
+               "png": ["0" * 16]}, open(pages / "pages.stamp.json", "w"))    # 資料の指紋は合うが、絵は記録と違う
+    r = _review(["codex", str(w), "--deck", str(deck2), "--pages", str(pages), "--only-changed"], env)
+    assert r.returncode != 0 and "pages.py を流し直して" in r.stderr           # 差し替えた絵は、確かめにも出せない
+
+
+def test_review_page_hash_sees_background_and_master(tmp_path):
+    """背景の絵やマスターに置いた物を変えても、ページは変わったと見る"""
+    import review
+    from pptx.util import Inches
+    Image.new("RGB", (64, 36), "white").save(tmp_path / "w.png")
+    Image.new("RGB", (64, 36), "black").save(tmp_path / "k.png")
+
+    def deck(name, bg=None, master_text=None):
+        p = pptx.Presentation()
+        s = p.slides.add_slide(p.slide_layouts[6])
+        s.shapes.add_textbox(Inches(1), Inches(1), Inches(3), Inches(1)).text_frame.text = "本文"
+        if bg:                                               # 背景を絵で塗る
+            rid = s.part.relate_to(s.part.package.get_or_add_image_part(str(tmp_path / bg)), "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image")
+            from lxml import etree
+            ns = "xmlns:p='http://schemas.openxmlformats.org/presentationml/2006/main' xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'"
+            s._element.cSld.insert(0, etree.fromstring(f"<p:bg {ns}><p:bgPr><a:blipFill><a:blip r:embed='{rid}'/><a:stretch><a:fillRect/></a:stretch></a:blipFill><a:effectLst/></p:bgPr></p:bg>"))
+        if master_text:
+            p.slide_master.placeholders[0].text_frame.text = master_text       # マスターの箱の文字を変える
+        p.save(tmp_path / name)
+        return review.page_hash(review.read_deck(str(tmp_path / name))[0])
+
+    assert deck("a.pptx", "w.png") == deck("a2.pptx", "w.png") != deck("b.pptx", "k.png")
+    assert deck("c.pptx") != deck("d.pptx", master_text="社外秘")
+
+
+def test_review_scene_reassignment_needs_recheck(tmp_path):
+    """行の文が同じでも、見せる場面の割り当て（slides.json）を入れ替えたら、その行は確かめ直す"""
+    import review
+    w = tmp_path / "w"
+    w.mkdir()
+    (w / "sources.md").write_text("- なし\n", encoding="utf-8")
+    json.dump({"voice": {"lines": [{"text": "はじめの行。"}, {"text": "次の行。"}, {"text": "三つ目の行。"}]}}, open(w / "config.json", "w"),
+              ensure_ascii=False)
+    json.dump(["1", "2", "2"], open(w / "slides.json", "w"))
+    fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
+    assert _review(["codex", str(w)], {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""}).returncode == 0
+    assert review.problem(str(w)) is None
+    json.dump(["2", "1", "2"], open(w / "slides.json", "w"))
+    assert "確かめていない行 2 行（1, 2）" in review.problem(str(w))
+
+
+def test_review_scene_to_page_mapping_change_needs_recheck(tmp_path):
+    """行も場面の名前も同じでも、場面とページの対応（pages.json）を入れ替えたら、別の図と組むことになるので確かめ直す"""
+    import deckkit as K
+    import review
+    w = tmp_path / "w"
+    w.mkdir()
+    (w / "sources.md").write_text("- なし\n", encoding="utf-8")
+    json.dump({"voice": {"lines": [{"text": "猫の話。"}, {"text": "犬の話。"}]}}, open(w / "config.json", "w"), ensure_ascii=False)
+    json.dump(["cats", "dogs"], open(w / "slides.json", "w"))
+    p = K.new_deck()
+    for t in ("猫", "犬"):
+        K.header(K.blank(p), t, None, None)
+    deck = tmp_path / "two.pptx"
+    p.save(deck)
+    pages = tmp_path / "pg"
+    pages.mkdir()
+    for n in (1, 2):
+        Image.new("RGB", (1920, 1080), (n * 80,) * 3).save(pages / f"s-{n:02d}.png")
+    json.dump({"pages": [review.page_hash(x) for x in review.read_deck(str(deck))],
+               "png": [review.file_hash(str(pages / f"s-{n:02d}.png")) for n in (1, 2)]}, open(pages / "pages.stamp.json", "w"))
+    json.dump(["cats", "dogs"], open(pages / "pages.json", "w"))
+    fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
+    env = {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""}
+    assert _review(["codex", str(w), "--deck", str(deck), "--pages", str(pages)], env).returncode == 0
+    assert review.problem(str(w), str(pages)) is None
+    json.dump(["dogs", "cats"], open(pages / "pages.json", "w"))            # 名前とページの対応だけを入れ替えた
+    assert "確かめていない行 2 行（1, 2）" in review.problem(str(w), str(pages))
+    assert _review(["codex", str(w), "--pages", str(pages), "--only-changed"], env).returncode == 0
+    assert review.problem(str(w), str(pages)) is None
+    prompt = (w / "review/run-02/prompt.md").read_text(encoding="utf-8")
+    assert "L1. [場面 cats → P2] 猫の話。" in prompt and "P1（資料の 1 ページ目）" in prompt    # 組み合わせと、組むページの絵を渡す
+    # 並べ替えた資料から作った絵で書き出す（pages.json は無し、場面は番号）: 行と組むページが変わるので止まる
+    json.dump(["1", "2"], open(w / "slides.json", "w"))
+    (pages / "pages.json").unlink()
+    assert _review(["codex", str(w), "--pages", str(pages), "--only-changed"], env).returncode == 0
+    assert review.problem(str(w), str(pages)) is None
+    st = json.load(open(pages / "pages.stamp.json"))
+    st["pages"].reverse()
+    json.dump(st, open(pages / "pages.stamp.json", "w"))
+    assert "確かめていない行 2 行（1, 2）" in review.problem(str(w), str(pages))
