@@ -645,3 +645,32 @@ def test_review_rejects_page_images_older_than_deck(tmp_path):
     r = _review(["codex", str(w), "--deck", str(deck2), "--pages", str(pages), "--only-changed"], env)
     assert r.returncode != 0 and "pages.py を流し直して" in r.stderr
     assert "確かめていないページ 1 枚" in review.problem(str(w))                  # 確かめ済みにはなっていない
+
+
+def test_review_gate_checks_the_pages_being_exported(tmp_path):
+    """書き出しに使うページの絵が、確かめた資料の物でなければ止まる（台本だけ確かめた・別の資料の絵・あとで差し替えた絵）"""
+    import review
+    w = tmp_path / "w"
+    w.mkdir()
+    (w / "sources.md").write_text("- 262 人、2013 | 回答の数、年 | 報告 | https://example.org\n", encoding="utf-8")
+    json.dump({"voice": {"lines": [{"text": "回答は262人。"}]}}, open(w / "config.json", "w"), ensure_ascii=False)
+    fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
+    env = {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""}
+    deck = _fact_deck(tmp_path, "2013年に始まった", "回答は262人")
+    pages = tmp_path / "pg"
+    pages.mkdir()
+    Image.new("RGB", (1920, 1080), "white").save(pages / "s-01.png")
+
+    def stamp(d):
+        json.dump({"pages": [review.page_hash(p) for p in review.read_deck(str(d))],
+                   "png": [review.file_hash(str(pages / "s-01.png"))]}, open(pages / "pages.stamp.json", "w"))
+
+    assert _review(["codex", str(w)], env).returncode == 0                 # 台本だけを確かめた（資料は渡していない）
+    assert review.problem(str(w)) is None
+    assert "記録が無い" in review.problem(str(w), str(pages))               # 絵の出どころが分からない
+    stamp(deck)
+    assert "確かめていない資料から作ったページの絵 1 枚" in review.problem(str(w), str(pages))
+    assert _review(["codex", str(w), "--deck", str(deck), "--pages", str(pages), "--only-changed"], env).returncode == 0
+    assert review.problem(str(w), str(pages)) is None                       # 資料も確かめたので通る
+    Image.new("RGB", (1920, 1080), "black").save(pages / "s-01.png")        # 絵をあとで差し替えた
+    assert "変わったページの絵 1 枚" in review.problem(str(w), str(pages))

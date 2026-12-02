@@ -61,7 +61,8 @@ def main(argv):
     make_grid(pngs, os.path.join(outdir, "grid.png"))
     # どの資料から作った絵かを残す（review.py が、資料より古い絵を確かめに出さないように見る）
     with open(os.path.join(outdir, "pages.stamp.json"), "w", encoding="utf-8") as f:
-        json.dump({"deck": os.path.abspath(src), "pages": [review.page_hash(p) for p in review.read_deck(src)]}, f)
+        json.dump({"deck": os.path.abspath(src), "pages": [review.page_hash(p) for p in review.read_deck(src)],
+                   "png": [review.file_hash(p) for p in pngs]}, f)
     print(f"pages: {len(pngs)} 枚 → {outdir}（一覧 grid.png）")
     review.cmd_titles(type("A", (), {"deck": src}))
     return 0

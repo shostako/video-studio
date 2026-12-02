@@ -260,14 +260,39 @@ def _span(nums, limit=12):
     return s + (" …" if len(nums) > limit else "")
 
 
-def problem(d):
-    """deckvid.py の止まり所。完成を書き出してよければ None、だめなら理由の文"""
+def file_hash(path):
+    return hashlib.sha1(open(path, "rb").read()).hexdigest()[:16]
+
+
+def pages_problem(st, pages_dir):
+    """書き出しに使うページの絵が、確かめた資料の物かを見る。問題の文のリスト。
+    絵の置き場の pages.stamp.json（pages.py が残す。ページの指紋と絵のファイルの指紋）を、確かめの記録と照らす"""
+    p = os.path.join(pages_dir, "pages.stamp.json")
+    if not os.path.exists(p):
+        return ["ページの絵に、どの資料から作ったかの記録が無い（pages.py を流し直す）"]
+    stamp = json.load(open(p, encoding="utf-8"))
+    out = []
+    bad = [i for i, h in enumerate(stamp.get("pages", []), 1) if h not in st.get("pages", {})]
+    if bad:
+        out.append(f"確かめていない資料から作ったページの絵 {len(bad)} 枚（{_span(bad)}）")
+    moved = [i for i, h in enumerate(stamp.get("png", []), 1)
+             if not os.path.exists(os.path.join(pages_dir, f"s-{i:02d}.png")) or file_hash(os.path.join(pages_dir, f"s-{i:02d}.png")) != h]
+    if moved:
+        out.append(f"pages.py が作ったあとで変わったページの絵 {len(moved)} 枚（{_span(moved)}）")
+    return out
+
+
+def problem(d, pages_dir=None):
+    """deckvid.py の止まり所。完成を書き出してよければ None、だめなら理由の文。
+    pages_dir を渡すと、書き出しに使うページの絵が、確かめた資料の物かも見る"""
     r = check(d)
     if r is None:
         return "事実の確認（review.py codex）をまだ通していない"
     if r["skip"]:
         return None
     parts = list(r["lost"])
+    if pages_dir:
+        parts += pages_problem(load(d), pages_dir)
     if r["lines"]:
         parts.append(f"確かめていない行 {len(r['lines'])} 行（{_span(r['lines'])}）")
     if r["pages"]:
@@ -637,7 +662,9 @@ def cmd_settle(a):
         new = [x for x in source_lines(src) if _h(x) not in st.get("srclines", {})]
         for x in new:
             st.setdefault("srclines", {})[_h(x)] = "settle"
-            st["accepted"].append({"where": "出典の控え", "text": x, "note": a.note.strip(), "at": _now()})
+        if new:                                      # 記録は 1 件にまとめる（控えは数百行になる）
+            st["accepted"].append({"where": "出典の控え", "text": f"{len(new)} 行（先頭: {new[0][:60]}）",
+                                   "note": a.note.strip(), "at": _now()})
     save(a.dir, st)
     print(f"review: 指摘 {len(ids)} 件を閉じ、行 {len(ln)}・ページ {len(pn)} を受け入れた")
     return cmd_status(a)

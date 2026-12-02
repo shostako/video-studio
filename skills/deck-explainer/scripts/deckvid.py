@@ -194,10 +194,11 @@ def _gate(work, draft):
         sys.exit(7)
 
 
-def _gate_review(work, draft):
-    """事実の確認（review.py。第三者の Codex に通した記録）が済むまで止める。台本や資料を直すと、直した所がまた未確認になる"""
+def _gate_review(work, draft, pages_dir):
+    """事実の確認（review.py。第三者の Codex に通した記録）が済むまで止める。台本や資料を直すと、直した所がまた未確認になる。
+    書き出しに使うページの絵が、確かめた資料から作った物かも見る"""
     import review
-    why = review.problem(work)
+    why = review.problem(work, pages_dir)
     if why and draft:
         print(f"下書き（{why}）", file=sys.stderr)
     elif why:
@@ -228,7 +229,7 @@ def main(argv):
     t_from = float(args[args.index("--from") + 1]) if "--from" in args else 0.0
     t_to = float(args[args.index("--to") + 1]) if "--to" in args else V.TOTAL
     _gate(work, "--draft" in args or "--from" in args)
-    _gate_review(work, "--draft" in args or "--from" in args)
+    _gate_review(work, "--draft" in args or "--from" in args, pages_dir)
     master = os.path.join(work, "voice", "master.wav")
     mg = int(args[args.index("--margin") + 1]) if "--margin" in args else 0
     crf = args[args.index("--crf") + 1] if "--crf" in args else ("14" if mg else "20")
