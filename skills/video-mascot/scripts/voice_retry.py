@@ -5,6 +5,9 @@
 - lint の警告: say の文で決まり、seed を替えても変わらない。
 - 読みの「?」（say の読みで読んだ）: say の文の誤りで、seed では直らない。
 - 1 音だけの違い・仮名に開いていない語の高さ: ユーザーが聞いた答え合わせで当たりが少なかった（2026-11-14〜15）。
+  ただし、漢字に戻した候補では、戻した語の 1 音だけの違いは数える。仮名に開く理由には「高さを直したい」のほかに
+  「漢字だと読み違える」があり、後者の語を漢字に戻すと読み違いが戻る。2026-12-02、「かげん」と開いた「下限」を漢字に戻した候補が
+  「けげん」（k e g e N、1 音の違い）と読み、警告 0 件としていちばん良い候補に選ばれた（issue #137）。
 """
 import hashlib, os
 
@@ -51,14 +54,17 @@ def warnings(line, phones, wav, terms=(), watch=()):
     """1 行の声の警告。phones は [[音素, 始め, 終わり], ...]。返り値は [{kind: reading|accent, word, t, end, why}]。
     watch は字幕の範囲（そこに掛かる語は開いていなくても数える）。漢字に戻した候補で、戻した所に掛かる語の警告を数えるため
     （位置で決めるので、同じ語が 2 回出て片方だけ戻したとき、戻していない方は数えない。戻した所が何語にもまたがるときは全部数える）。"""
-    import reading_check as R, accent_check as A
+    import reading_check as R, accent_check as A, say_lint as SL
     text, say = line.get("text", ""), line.get("say")
+    back = [w for w in (SL._strip_spaces(text)[0][a:b] for a, b in watch) if w]    # 漢字に戻した語（字幕の文字）
     out = []
     for r in R.check_line(text, say, [p for p, _, _ in phones], terms):
-        if r["kind"] != "misread": continue
+        # 漢字に戻した語は、1 音だけの違いも数える（漢字だと読み違える語を戻した可能性がある。下限→けげん）
+        near = r["kind"] == "minor" and any(w in r["word"] or r["word"] in w for w in back)
+        if r["kind"] != "misread" and not near: continue
         hs = r["h_span"]
         out.append({"kind": "reading", "word": r["word"], "t": phones[hs[0]][1] if hs else None, "end": phones[hs[1]][2] if hs else None,
-                    "why": f"読み [{r['want']}] が声では [{r['got']}]"})
+                    "why": f"読み [{r['want']}] が声では [{r['got']}]" + ("（1 音の違い。漢字に戻した語なので数える）" if near else "")})
     for r in A.check_line(text, say, phones, wav, terms, watch=watch):
         if r["opened"] or r.get("watched"):
             out.append({"kind": "accent", "word": r["word"], "t": r["t"], "end": r.get("end"), "why": "・".join(r["why"]), "opens": r.get("opens", [])})

@@ -167,3 +167,18 @@ def test_retry_no_kanji_keeps_say(tmp_path, monkeypatch):
     monkeypatch.setattr(VR, "warnings", lambda line, phones, wav, terms=(), watch=(): [{"kind": "accent", "word": "余白+を", "t": 0.1, "end": 0.2, "why": "w"}])
     monkeypatch.setattr(sys, "argv", ["voice.py", str(tmp_path), "retry", "2", "--n", "2", "--no-kanji"]); voice.main()
     assert [j["text"] for j in jobs] == ["よはくを決める。"] * 2
+
+
+def test_minor_misread_counts_only_on_words_reverted_to_kanji(monkeypatch):
+    """漢字に戻した語の 1 音だけの違い（下限→けげん）は数える。戻していない語の 1 音の違いは今までどおり数えない（#137）"""
+    import reading_check as R, accent_check as A
+    line = {"text": "保証できる下限を上げた。", "say": "保証できる下限を上げた。"}
+    minor = [{"kind": "minor", "word": "下限", "want": "k a g e N", "got": "k e g e N", "h_span": (0, 0), "ref_span": (5, 7)},
+             {"kind": "minor", "word": "保証", "want": "h o sh o o", "got": "h o s o o", "h_span": (0, 0), "ref_span": (0, 2)}]
+    monkeypatch.setattr(R, "check_line", lambda *a, **k: minor)
+    monkeypatch.setattr(A, "check_line", lambda *a, **k: [])
+    ph = [["k", 0.1, 0.2]]
+    assert VR.warnings(line, ph, "x.wav") == []                                    # 戻した語が無ければ数えない
+    got = VR.warnings(line, ph, "x.wav", watch=[(5, 7)])                           # 「下限」（字幕の 5〜7 文字目）を漢字に戻した候補
+    assert [(w["kind"], w["word"]) for w in got] == [("reading", "下限")] and "1 音の違い" in got[0]["why"]
+    assert VR.choose(1, [((2025, "漢字"), len(got))]) is None                      # 元（高さの警告 1 件）と同じ数なので、元の声を残す

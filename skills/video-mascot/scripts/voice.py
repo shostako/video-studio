@@ -289,6 +289,9 @@ def retry(P, V, lines, args):
         print("  master は作り直していない。聴いて決めたら vm voice <作業フォルダ> master。"
               "synth でその行を作り直すと元に戻るので、残すなら config の voice.lines のその行に seed（と say）を書く: "
               + "、".join(f"行{n} seed {c[0]}" + (f" say「{c[1]}」" if c[1] else "") for n, c in changed), flush=True)
+    if any(c[1] for _, c in changed):
+        print("  漢字に戻した say の声を選んだ行がある。戻した語が読み違えていないか（下限→けげん のような 1 音の違い）を、"
+              "vm voice <作業フォルダ> reading の音素か耳で確かめる。漢字だと読み違える語は --no-kanji で戻さない", flush=True)
     if clips and left:
         accent_check.make_clips(left, wav, clips, lambda n: lines[n - 1]["text"])
         print(f"聞き取り: {clips}（一覧 {os.path.splitext(clips)[0]}.md、{sum(w['t'] is not None for w in left)} か所）", flush=True)
