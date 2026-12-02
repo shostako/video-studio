@@ -683,3 +683,28 @@ def test_review_gate_checks_the_pages_being_exported(tmp_path):
                "png": ["0" * 16]}, open(pages / "pages.stamp.json", "w"))    # 資料の指紋は合うが、絵は記録と違う
     r = _review(["codex", str(w), "--deck", str(deck2), "--pages", str(pages), "--only-changed"], env)
     assert r.returncode != 0 and "pages.py を流し直して" in r.stderr           # 差し替えた絵は、確かめにも出せない
+
+
+def test_review_page_hash_sees_background_and_master(tmp_path):
+    """背景の絵やマスターに置いた物を変えても、ページは変わったと見る"""
+    import review
+    from pptx.util import Inches
+    Image.new("RGB", (64, 36), "white").save(tmp_path / "w.png")
+    Image.new("RGB", (64, 36), "black").save(tmp_path / "k.png")
+
+    def deck(name, bg=None, master_text=None):
+        p = pptx.Presentation()
+        s = p.slides.add_slide(p.slide_layouts[6])
+        s.shapes.add_textbox(Inches(1), Inches(1), Inches(3), Inches(1)).text_frame.text = "本文"
+        if bg:                                               # 背景を絵で塗る
+            rid = s.part.relate_to(s.part.package.get_or_add_image_part(str(tmp_path / bg)), "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image")
+            from lxml import etree
+            ns = "xmlns:p='http://schemas.openxmlformats.org/presentationml/2006/main' xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'"
+            s._element.cSld.insert(0, etree.fromstring(f"<p:bg {ns}><p:bgPr><a:blipFill><a:blip r:embed='{rid}'/><a:stretch><a:fillRect/></a:stretch></a:blipFill><a:effectLst/></p:bgPr></p:bg>"))
+        if master_text:
+            p.slide_master.placeholders[0].text_frame.text = master_text       # マスターの箱の文字を変える
+        p.save(tmp_path / name)
+        return review.page_hash(review.read_deck(str(tmp_path / name))[0])
+
+    assert deck("a.pptx", "w.png") == deck("a2.pptx", "w.png") != deck("b.pptx", "k.png")
+    assert deck("c.pptx") != deck("d.pptx", master_text="社外秘")

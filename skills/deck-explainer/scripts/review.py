@@ -51,17 +51,35 @@ SCHEMA = {
 _REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 
 
-def _xml_hash(sh):
-    """図形の XML と、そこからつながる別の部品（グラフの数値、SmartArt のデータ、絵）の中身の指紋。
-    グラフは数値が別の部品にあるので、図形の XML だけでは値の直しが分からない"""
+def _el_hash(el, part):
+    """XML の要素と、そこから関係（r:id など）でつながる内部の部品の中身の指紋"""
     from lxml import etree
-    h = hashlib.sha1(etree.tostring(sh._element))
-    rels = sh.part.rels
-    for el in sh._element.iter():
-        for k, v in el.attrib.items():
+    h = hashlib.sha1(etree.tostring(el))
+    rels = part.rels
+    for e in el.iter():
+        for k, v in e.attrib.items():
             if k.startswith(_REL) and v in rels and not rels[v].is_external:
                 h.update(rels[v].target_part.blob)
     return h.hexdigest()[:12]
+
+
+def _xml_hash(sh):
+    """図形の XML と、そこからつながる別の部品（グラフの数値、SmartArt のデータ、絵）の中身の指紋。
+    グラフは数値が別の部品にあるので、図形の XML だけでは値の直しが分からない"""
+    return _el_hash(sh._element, sh.part)
+
+
+def _under_hash(slide):
+    """図形の下にある物の指紋: スライドの背景（背景の絵も）と、レイアウト・マスターの中身（そこに置いた絵も）。
+    背景やマスターに置いた図を差し替えても、ページが変わったと分かる"""
+    out = []
+    bg = slide._element.cSld.find("{http://schemas.openxmlformats.org/presentationml/2006/main}bg")
+    if bg is not None:
+        out.append(_el_hash(bg, slide.part))
+    lay = slide.slide_layout
+    for obj in (lay, lay.slide_master):
+        out.append(_el_hash(obj._element.cSld, obj.part))
+    return out
 
 
 def _shape_items(shapes):
@@ -107,7 +125,7 @@ def read_deck(path):
             title = max(sized, key=lambda i: i[4])[5] if sized else None
         pages.append({"n": n, "title": " ".join(title.split()) if title else None,
                       "text": "\n".join(i[5] for i in texts), "pics": [i[5] for i in items if i[2] == "pic"],
-                      "vec": [i[5] for i in items if i[2] == "vec"]})
+                      "vec": [i[5] for i in items if i[2] == "vec"] + _under_hash(slide)})
     return pages
 
 
