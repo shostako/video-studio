@@ -799,3 +799,32 @@ def test_review_settle_and_gate_resolve_scene_names_the_same_way(tmp_path):
     assert review.problem(str(w), str(pages)) is None                       # 置き場を渡しても同じ行の指紋になる
     (pages / "pages.json").unlink()                                         # 置き場の表を消すと、書き出しは名前を引けない
     assert "確かめていない行 2 行（1, 2）" in review.problem(str(w), str(pages))   # 資料の隣の表では通さない（書き出しと同じ引き方）
+
+
+def test_review_passes_effort_to_codex_and_records_what_ran(tmp_path):
+    """codex に推論の強さを渡し、実際に動いたモデルと強さ（Codex の記録の先頭）を確かめの記録に残す"""
+    w = tmp_path / "w"
+    w.mkdir()
+    (w / "sources.md").write_text("- なし\n", encoding="utf-8")
+    (tmp_path / "s.txt").write_text("数字の無い行。\n", encoding="utf-8")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    fake = bin_ / "codex"                                   # 引数を見て、Codex の記録の先頭と同じ形の行を出す偽物
+    fake.write_text(f"""#!{sys.executable}
+import json, re, sys
+a = sys.argv[1:]
+eff = next((re.search(r'model_reasoning_effort="(.*)"', a[i + 1]).group(1) for i, x in enumerate(a) if x == "-c"), "none")
+model = a[a.index("-m") + 1] if "-m" in a else "default-model"
+print("OpenAI Codex vX\\n--------\\nmodel: " + model + "\\nreasoning effort: " + eff)
+json.dump({{"findings": [], "flow": "", "missing": [], "summary": "ok"}}, open(a[a.index("-o") + 1], "w"))
+""", encoding="utf-8")
+    fake.chmod(0o755)
+    env = {"PATH": str(bin_) + os.pathsep + os.environ["PATH"], "DECK_REVIEW_CMD": "", "DECK_REVIEW_EFFORT": "", "DECK_REVIEW_MODEL": ""}
+    r = _review(["codex", str(w), "--script", str(tmp_path / "s.txt")], env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "codex（default-model、推論の強さ medium）" in r.stdout          # 既定は medium
+    (tmp_path / "s.txt").write_text("数字の無い行。\nもう 1 行。\n", encoding="utf-8")
+    r = _review(["codex", str(w), "--only-changed"], {**env, "DECK_REVIEW_EFFORT": "high", "DECK_REVIEW_MODEL": "m-x"})
+    assert r.returncode == 0 and "codex（m-x、推論の強さ high）" in r.stdout
+    by = [x["by"] for x in json.load(open(w / "review/factcheck.json"))["runs"]]
+    assert by == ["codex（default-model、推論の強さ medium）", "codex（m-x、推論の強さ high）"]

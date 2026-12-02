@@ -20,7 +20,9 @@ codex だけのオプション:
   --timeout 秒            既定 1800
 
 確かめる役は codex（PATH か ~/.nvm の下）。別の道具に替えるなら環境変数 DECK_REVIEW_CMD に、依頼文を標準入力で受けて
-答えの JSON を標準出力に出すコマンドを書く（DECK_REVIEW_DIR に依頼文・答えの形 schema.json・絵の置き場が入る）。"""
+答えの JSON を標準出力に出すコマンドを書く（DECK_REVIEW_DIR に依頼文・答えの形 schema.json・絵の置き場が入る）。
+codex の推論の強さは DECK_REVIEW_EFFORT（既定 medium）、モデルは DECK_REVIEW_MODEL（書かなければ Codex の既定）。
+実際に動いたモデルと強さは、status の「最後の確かめ」の行に出る。"""
 import argparse
 import datetime
 import glob
@@ -484,8 +486,14 @@ def run_reviewer(rundir, prompt, images, timeout):
             return None, "codex が見つからない（PATH か ~/.nvm の下）。別の道具を使うなら DECK_REVIEW_CMD"
         env["PATH"] = os.path.dirname(codex) + os.pathsep + env.get("PATH", "")
         name = "codex"
+        # 推論の強さとモデルは、PC ごとの ~/.codex/config.toml の既定に任せない（PC で確かめの深さが変わるので）。
+        # 強さは DECK_REVIEW_EFFORT（既定 medium）、モデルは DECK_REVIEW_MODEL（書かなければ Codex の既定）
+        effort = os.environ.get("DECK_REVIEW_EFFORT") or "medium"
         cmd = [codex, "--search", "exec", "-s", "read-only", "--skip-git-repo-check",
-               "--output-schema", schema, "-o", answer]
+               "-c", f'model_reasoning_effort="{effort}"']
+        if os.environ.get("DECK_REVIEW_MODEL"):
+            cmd += ["-m", os.environ["DECK_REVIEW_MODEL"]]
+        cmd += ["--output-schema", schema, "-o", answer]
         for im in images:
             cmd += ["-i", im]
         cmd += ["--", "-"]
@@ -502,6 +510,10 @@ def run_reviewer(rundir, prompt, images, timeout):
         tail = "".join(open(log, encoding="utf-8", errors="replace").readlines()[-8:]) if os.path.exists(log) else ""
         why = f"{name} が終了コード {r.returncode} で終わった" if r.returncode else f"{name} の答えを JSON として読めなかった"
         return None, f"{why}。記録: {rundir}\n{tail}"
+    if not custom:                                   # 実際に動いたモデルと推論の強さを、記録に残す（Codex の記録の先頭から読む）
+        head = "".join(open(log, encoding="utf-8", errors="replace").readlines()[:14]) if os.path.exists(log) else ""
+        m, e = re.search(r"^model: *(\S+)", head, re.M), re.search(r"^reasoning effort: *(\S+)", head, re.M)
+        name = f"codex（{m.group(1) if m else 'モデル不明'}、推論の強さ {e.group(1) if e else '不明'}）"
     return d, name
 
 
