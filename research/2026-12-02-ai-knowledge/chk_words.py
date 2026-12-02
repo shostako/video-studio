@@ -1,5 +1,5 @@
 import sys, os
-sys.path.insert(0, os.path.expanduser("~/.claude/skills/deck-explainer/scripts"))
+sys.path.insert(0, os.path.expanduser(os.environ.get("DECK_SCRIPTS") or "~/.claude/skills/deck-explainer/scripts"))
 import deckvid, figs2
 V = deckvid.Video(sys.argv[1], os.environ.get("AIK_PAGES", "v/pages"), "scenes.py")
 for sg in V.seg:
