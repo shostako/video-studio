@@ -568,7 +568,7 @@ def fig_6(t, S):
             cv.text(x, yb, tex, size, INK, False, "ls", a_eq)
             x += w + 30
         cv.text(x + 40, yb, r"$\nabla\cdot u = 0$", size, INK, False, "ls", a_eq)
-        cv.text(x + 40, yb + 66, "水は縮まない", 28, GRAY, True, "lm", a_eq)
+        cv.text(x + 40, yb + 66, "流体は縮まない", 28, GRAY, True, "lm", a_eq)
     # 渦
     if S is None:
         tau = 0.55
@@ -639,10 +639,11 @@ def fig_6b(t, S):
         gi = Image.fromarray(g)
         cv.paste(gi, x0, 86)
         cv.text(x0 + 220, 96, "OpenAI", 34, INK, True, "la", a)
-        cv.text(x0 + 220, 146, f"AI 約 {n:,}", 30, RED, True, "la", a)
-        cv.text(x0 + 220, 190, "× 88時間", 30, RED, True, "la", a)
-        cv.text(x0 + 220, 244, "外から力を加え続けると", 24, INK, False, "la", a)
-        cv.text(x0 + 220, 274, "壊れる例を作った、と発表", 24, INK, False, "la", a)
+        cv.text(x0 + 220, 146, f"同時に AIエージェント 約 {n:,}", 24, RED, True, "la", a)
+        cv.text(x0 + 220, 186, "開始から約88時間で到達", 26, RED, True, "la", a)
+        cv.text(x0 + 220, 222, "形式化と検査に、さらに17時間", 22, GRAY, False, "la", a)
+        cv.text(x0 + 220, 258, "外から滑らかな力を加えた", 24, INK, False, "la", a)
+        cv.text(x0 + 220, 288, "流れが壊れる例に着いた、と発表", 24, INK, False, "la", a)
     for k, (ln, txt, col) in enumerate([(2, "批判：力の作り方が人工的", RED), (3, "問題文は、外からの力を認めている", BLUE), (4, "賞金は請求しない", GRAY)]):
         ak = A(ln)
         cv.rect(x0, 330 + k * 84, x0 + 520, 398 + k * 84, fill=WHITE, outline=col, w=4, r=14, a=ak)
@@ -657,6 +658,8 @@ def fig_6b(t, S):
         cv.text(x0 + 262, 112, "フィールズ賞の", 28, INK, True, "la", a)
         cv.text(x0 + 262, 150, "受賞者 25人", 34, GOLD, True, "la", a)
         cv.text(x0 + 262, 198, "の声明", 28, INK, True, "la", a)
+        ac = A(5, 2.2)                                # 同じ日のクレイ研究所の発表（読み上げには無い。図だけ）
+        cv.text(x0, 604, "同じ日、クレイ研究所：「解決されたらしい」という発表を検討する。急がない", 20, GRAY, False, "la", ac)
     a = A(6)
     if a > 0:
         cv.rect(x0, 350, x0 + 440, 418, fill=WHITE, outline=RED, w=4, r=14, a=a)
@@ -780,7 +783,7 @@ def fig_7(t, S):
     cv.rect(x0, 468, x1, 520, fill=PALE, outline=RED, w=3, a=a9)
     cv.text(x0 + 16, 494, "0人（公開の時点）", 32, RED, True, "lm", a9)
     a55 = A(10, "縮め")
-    cv.text(x0, 532, "11月25日：約7.6万行に縮めた版を公開", 22, BLUE, True, "la", a55)
+    cv.text(x0, 532, "11月25日：約11万行（コードは約7.6万行）に縮めた版を公開", 22, BLUE, True, "la", a55)
     cv.text(x0, 558, "11月26日：その版が、6種の検査器を通過", 22, BLUE, True, "la", a55)
     a10 = A(10, "クレイ")
     cv.text(x0, 594, "クレイ研究所の賞金：まだ", 26, NAVY, True, "la", a10)
@@ -810,7 +813,7 @@ def fig_7(t, S):
 # ================================================================ 8 数学者の不安
 BARS8 = [(3, 90, "AI は、数学者の仕事を脅かす", "「今後5年に、少なくとも中くらいには」と予想した人。答えた 262人のうち", RED),
          (4, 62, "研究者への道が遠のいた", "学生への問い（答えた 50人）", RED),
-         (5, 59, "5年以内に、研究職が減る", "教員", RED)]
+         (5, 59, "5年以内に、研究職が減る", "研究者・教員（答えた 124人）", RED)]
 
 
 def fig_8(t, S):
@@ -831,7 +834,7 @@ def fig_8(t, S):
     a = A(6)
     if a > 0:
         cv.rect(20, 462, 1722, 546, fill=WHITE, outline=BLUE, w=4, r=16, a=a)
-        cv.text(44, 504, "約60の大学の大学院生・ポスドク 268人：「AI で研究職に就きやすくなる」は、ごく少数", 28, BLUE, True, "lm", a)
+        cv.text(44, 504, "約60の大学の大学院生・ポスドク 268人：「AI で、教授職につながる職に就きやすくなる」は約7%", 28, BLUE, True, "lm", a)
     cv.text(20, 574, "※ どちらも、答えたい人が答えた調査。数学者全体の縮図ではない", 26, GRAY, False, "la", A(7))
     return cv.out()
 
@@ -1039,8 +1042,8 @@ def fig_11(t, S):
         cv.rect(x, 462, x + 520, 520, fill=PALE, a=a)
         cv.rect(x, 462, x + 520 * 0.9 * u, 520, fill=BLUE, a=a)
         cv.text(x + 14, 491, f"約 {round(90 * u)}%", 32, WHITE, True, "lm", a)
-        cv.text(x, 536, "ヨーロッパの予報機関の方法と比べた", 24, GRAY, False, "la", a)
-        cv.text(x, 568, "項目のうち、上回った割合", 24, GRAY, False, "la", a)
+        cv.text(x, 536, "ECMWF の予報（HRES）と比べた", 24, GRAY, False, "la", a)
+        cv.text(x, 568, "1380 の項目のうち、上回った割合", 24, GRAY, False, "la", a)
     return cv.out()
 
 
@@ -1154,27 +1157,30 @@ def fig_12(t, S):
         cv.rect(x, 470, x + 516, 590, fill=WHITE, outline=NAVY, w=4, r=16, a=a5)
         cv.text(x + 258, 506, "予測の数", 32, NAVY, True, "mm", a5)
         cv.text(x + 258, 554, "≠ 作った物の数", 32, RED, True, "mm", a5)
-    # ③ AI で設計した薬
+    # ③ AI で設計した薬（Rentosertib。2026年9月に第 III 相が始まった。2026-12-02 の確かめ直しで足した）
     a = A(6)
     if a > 0:
         x = X[2]
-        cv.text(x, 14, "AI で選んだ薬", 34, NAVY, True, "la", a)
-        st = ["標的を選ぶ", "分子を設計", "第 I 相", "第 IIa 相", "承認"]
-        u = 3.0 if S is None else 3.0 * ease((T - S.ls(6) - 0.6) / 2.5)
+        cv.text(x, 14, "AI で設計した薬", 34, NAVY, True, "la", a)
+        st = ["標的を見つける", "分子を設計", "第 I 相", "第 IIa 相", "第 III 相", "承認"]
+        u = 4.0 if S is None else 4.0 * ease((T - S.ls(6) - 0.6) / 3.5)
         for i, name in enumerate(st):
-            yy = 100 + i * 96
+            yy = 96 + i * 84
             done = u >= i - 0.01
-            if i < 4:
-                cv.line([(x + 34, yy + 26), (x + 34, yy + 70)], BLUE if u >= i + 1 else LGRAY, 7, a)
+            if i < 5:
+                cv.line([(x + 34, yy + 26), (x + 34, yy + 58)], BLUE if u >= i + 1 else LGRAY, 7, a)
             col = BLUE if done else LGRAY
-            cv.circ(x + 34, yy, 26, fill=col if i < 4 else None, outline=col if i < 4 else GRAY, w=5, a=a)
+            cv.circ(x + 34, yy, 26, fill=col if i < 5 else None, outline=col if i < 5 else GRAY, w=5, a=a)
             if i < 2:
                 robot(cv, x + 34, yy + 17, 34, WHITE, a if done else 0)
             cv.text(x + 84, yy, name, 32, INK if done else GRAY, True, "lm", a)
-        cv.text(x + 270, 388, "71人の試験", 30, BLUE, True, "lm", A(6, 3.0))
+        cv.text(x + 290, 348, "71人（終了）", 28, BLUE, True, "lm", A(6, "71"))
+        a3 = A(6, "320")
+        cv.text(x + 290, 426, "320人を予定", 28, BLUE, True, "lm", a3)
+        cv.text(x + 290, 458, "2026年9月に開始", 22, GRAY, False, "lm", a3)
         a7 = A(7)
-        cv.text(x + 270, 428, "主に安全性を見る段階", 24, GRAY, False, "lm", a7)
-        chip(cv, x + 200, 484, "まだ承認されていない", 26, WHITE, RED, None, a7, h=52)
+        cv.text(x + 290, 396, "効き目を確かめる段階", 22, GRAY, False, "lm", a7)
+        chip(cv, x + 200, 516, "まだ承認されていない", 26, WHITE, RED, None, a7, h=52)
     return cv.out()
 
 
