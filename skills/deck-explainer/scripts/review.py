@@ -275,10 +275,16 @@ def pages_problem(st, pages_dir):
     bad = [i for i, h in enumerate(stamp.get("pages", []), 1) if h not in st.get("pages", {})]
     if bad:
         out.append(f"確かめていない資料から作ったページの絵 {len(bad)} 枚（{_span(bad)}）")
-    moved = [i for i, h in enumerate(stamp.get("png", []), 1)
+    png = stamp.get("png", [])
+    moved = [i for i, h in enumerate(png, 1)
              if not os.path.exists(os.path.join(pages_dir, f"s-{i:02d}.png")) or file_hash(os.path.join(pages_dir, f"s-{i:02d}.png")) != h]
     if moved:
         out.append(f"pages.py が作ったあとで変わったページの絵 {len(moved)} 枚（{_span(moved)}）")
+    # 記録に無い絵（あとから置いた s-NN.png）も、書き出しが使えてしまうので通さない
+    n = min(len(stamp.get("pages", [])), len(png))
+    extra = sorted(int(m.group(1)) for m in (re.match(r"s-(\d+)\.png$", f) for f in os.listdir(pages_dir)) if m and int(m.group(1)) > n)
+    if extra:
+        out.append(f"pages.py の記録に無いページの絵 {len(extra)} 枚（{_span(extra)}）")
     return out
 
 
@@ -430,8 +436,13 @@ def _stale_pages(pages_dir, pages, page_nums):
     """ページの絵が、今の資料から作った物かを見る。古い（か、作った記録が無い）ページの番号を返す。
     資料の図を直したあと絵を作り直さずに確かめに出すと、役は古い図を見るのに、新しい資料が「確かめた」になってしまう"""
     p = os.path.join(pages_dir, "pages.stamp.json")
-    got = json.load(open(p, encoding="utf-8")).get("pages", []) if os.path.exists(p) else []
-    return [n for n in page_nums if n > len(got) or got[n - 1] != page_hash(pages[n - 1])]
+    stamp = json.load(open(p, encoding="utf-8")) if os.path.exists(p) else {}
+    got, png = stamp.get("pages", []), stamp.get("png", [])
+
+    def ok(n):
+        f = os.path.join(pages_dir, f"s-{n:02d}.png")              # 絵のファイルも、pages.py が作ったままであること
+        return n <= len(got) and got[n - 1] == page_hash(pages[n - 1]) and n <= len(png) and os.path.exists(f) and file_hash(f) == png[n - 1]
+    return [n for n in page_nums if not ok(n)]
 
 
 def _prep_images(rundir, pages_dir, page_nums, extra):

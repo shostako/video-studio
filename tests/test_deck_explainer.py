@@ -637,7 +637,8 @@ def test_review_rejects_page_images_older_than_deck(tmp_path):
     pages = tmp_path / "pg"
     pages.mkdir()
     Image.new("RGB", (1920, 1080), "white").save(pages / "s-01.png")
-    json.dump({"pages": [review.page_hash(p) for p in review.read_deck(str(deck))]}, open(pages / "pages.stamp.json", "w"))
+    json.dump({"pages": [review.page_hash(p) for p in review.read_deck(str(deck))],
+               "png": [review.file_hash(str(pages / "s-01.png"))]}, open(pages / "pages.stamp.json", "w"))
     fake = "import json; print(json.dumps({'findings':[],'flow':'','missing':[],'summary':'ok'}))"
     env = {"DECK_REVIEW_CMD": f"{sys.executable} -c \"{fake}\""}
     assert _review(["codex", str(w), "--deck", str(deck), "--pages", str(pages)], env).returncode == 0
@@ -672,5 +673,13 @@ def test_review_gate_checks_the_pages_being_exported(tmp_path):
     assert "確かめていない資料から作ったページの絵 1 枚" in review.problem(str(w), str(pages))
     assert _review(["codex", str(w), "--deck", str(deck), "--pages", str(pages), "--only-changed"], env).returncode == 0
     assert review.problem(str(w), str(pages)) is None                       # 資料も確かめたので通る
+    Image.new("RGB", (1920, 1080), "gray").save(pages / "s-02.png")         # 記録に無い絵を足した
+    assert "記録に無いページの絵 1 枚（2）" in review.problem(str(w), str(pages))
+    (pages / "s-02.png").unlink()
     Image.new("RGB", (1920, 1080), "black").save(pages / "s-01.png")        # 絵をあとで差し替えた
     assert "変わったページの絵 1 枚" in review.problem(str(w), str(pages))
+    deck2 = _fact_deck(tmp_path, "2013年に始まった", "回答は262人だった")
+    json.dump({"pages": [review.page_hash(p) for p in review.read_deck(str(deck2))],
+               "png": ["0" * 16]}, open(pages / "pages.stamp.json", "w"))    # 資料の指紋は合うが、絵は記録と違う
+    r = _review(["codex", str(w), "--deck", str(deck2), "--pages", str(pages), "--only-changed"], env)
+    assert r.returncode != 0 and "pages.py を流し直して" in r.stderr           # 差し替えた絵は、確かめにも出せない
