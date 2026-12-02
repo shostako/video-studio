@@ -47,9 +47,20 @@ SCHEMA = {
 
 # ---------- 資料と台本を読む ----------
 
+_REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+
+
 def _xml_hash(sh):
+    """図形の XML と、そこからつながる別の部品（グラフの数値、SmartArt のデータ、絵）の中身の指紋。
+    グラフは数値が別の部品にあるので、図形の XML だけでは値の直しが分からない"""
     from lxml import etree
-    return hashlib.sha1(etree.tostring(sh._element)).hexdigest()[:12]
+    h = hashlib.sha1(etree.tostring(sh._element))
+    rels = sh.part.rels
+    for el in sh._element.iter():
+        for k, v in el.attrib.items():
+            if k.startswith(_REL) and v in rels and not rels[v].is_external:
+                h.update(rels[v].target_part.blob)
+    return h.hexdigest()[:12]
 
 
 def _shape_items(shapes):

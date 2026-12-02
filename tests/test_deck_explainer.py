@@ -562,3 +562,24 @@ def test_review_page_hash_sees_picture_rotation(tmp_path):
 
     a, a2, b = deck("a.pptx", 0), deck("a2.pptx", 0), deck("b.pptx", 180)
     assert review.page_hash(a) == review.page_hash(a2) != review.page_hash(b)
+
+
+def test_review_page_hash_sees_chart_values(tmp_path):
+    """グラフの数値だけを変えても、ページは変わったと見る（数値は図形とは別の部品にある）"""
+    import review
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches
+
+    def deck(name, v):
+        p = pptx.Presentation()
+        s = p.slides.add_slide(p.slide_layouts[6])
+        cd = CategoryChartData()
+        cd.categories = ["前", "後"]
+        cd.add_series("質", (1.0, v))
+        s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(6), Inches(4), cd)
+        p.save(tmp_path / name)
+        return review.read_deck(str(tmp_path / name))[0]
+
+    a, a2, b = deck("a.pptx", 2.0), deck("a2.pptx", 2.0), deck("b.pptx", 3.0)
+    assert review.page_hash(a) == review.page_hash(a2) != review.page_hash(b)
