@@ -34,7 +34,7 @@ import copy, hashlib, json, math, os, random, re, subprocess, sys
 import cv2, numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import Proj, MOUTHS, EYES, defloor, bake_shadow, boot_anchor, body_height, feet_anchor, fg_height, matte, die
-from lib import vowel_frames, resolve_events, resolve_pose_names, used_poses, scale_config_pixels, scale_motion_pixels, scaled_area, LazyParts, EccCache, plan_at, choose_mouth as choose, smooth_mouth
+from lib import vowel_frames, resolve_events, resolve_pose_names, used_poses, scale_config_pixels, scale_motion_pixels, scaled_area, LazyParts, EccCache, plan_at, choose_mouth as choose, smooth_mouth, mouth_skip, MOUTH_FALLBACK
 from lib import mora_track, voiced_span, mora_frames, mora_mouth, PAUSE, frame_levels, word_hira, fill_vowel_gaps, words_hira, num_to_kanji
 from lib import trim_islands, occlude, occlude_diff, motion_config, breath_wave, wobble, onset_env, head_rig, rig_affine, head_maps, head_move, switch_offset, blink_times
 from lib import legs_config, lock_legs, wipe_box, torso_roi, torso_offset
@@ -215,12 +215,15 @@ if LEGS:                                          # 足元と大きさを元の�
         else: PB[p] = img
 REF = ANCH[P.home]
 print("軸足:", {p: tuple(round(float(v), 1) for v in a_) for p, a_ in ANCH.items()}, "大きさ:", {p: round(float(v), 3) for p, v in SCALE.items()}, file=sys.stderr)
+try: MOUTH_SKIP = mouth_skip(C.get("face", {}).get("mouth_skip"))
+except ValueError as x: die(str(x))
 PARTS = {}
 for p in P.poses:
     PARTS[p] = {}; mp = P.p(f"parts_{p}", "parts.json")
     if not FACE_ON[p]: continue                   # 顔の見えない姿勢（後ろ向き）は口・目の部品なし
     if not os.path.exists(mp): die(f"部品が無い: parts_{p}（先に vm parts）")
     for k, (px, py) in json.load(open(mp)).items():
+        if k in MOUTH_SKIP: continue                # 使わない口の形（face.mouth_skip）。下の FB で近い形に替わる
         im_ = cv2.imread(P.p(f"parts_{p}", f"{k}.png"), cv2.IMREAD_UNCHANGED)
         if WS != 1.0: im_ = cv2.resize(im_, (max(1, round(im_.shape[1] * WS)), max(1, round(im_.shape[0] * WS))), interpolation=cv2.INTER_AREA)
         PARTS[p][k] = (im_, int(round(px * WS)), int(round(py * WS)))
@@ -228,7 +231,7 @@ for p in P.poses:
 # 止めた姿勢の絵の上は今までどおり。face.trim_islands で切り替え（既定は engine: wan のときだけ true）
 TRIM = C.get("face", {}).get("trim_islands", bool(INTERP) and INTERP["engine"] == "wan")
 PARTS_IB = dict(PARTS)                          # 下の顔の矩形の所で、口の範囲が分かってから作る
-FB = {"m7": "m1", "m3": "m2", "m6": "m1"}      # 無い形は近い形で代用
+FB = MOUTH_FALLBACK                           # 無い形・使わない形（face.mouth_skip）は近い形で代用
 def part_of(parts, k):
     while k and k not in parts: k = FB.get(k)
     return parts.get(k) if k else None

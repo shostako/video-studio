@@ -714,3 +714,18 @@ def test_render_uses_the_cache_and_lazy_parts():
     assert "ECC.get(ek)" in src and "LazyParts(PARTS[src_pose], part)" in src
     imported = {a.name for n in ast.walk(ast.parse(src)) if isinstance(n, ast.ImportFrom) and n.module == "lib" for a in n.names}
     assert {"LazyParts", "EccCache"} <= imported
+
+
+def test_mouth_skip_accepts_shapes_with_fallback():
+    import lib
+    assert lib.mouth_skip(None) == frozenset()
+    assert lib.mouth_skip([]) == frozenset()
+    assert lib.mouth_skip(["m3"]) == frozenset({"m3"})
+    assert lib.mouth_skip(["m3", "m6", "m7"]) == frozenset({"m3", "m6", "m7"})
+    for k in lib.mouth_skip(["m3", "m6", "m7"]): assert lib.MOUTH_FALLBACK[k] not in lib.MOUTH_FALLBACK   # 代わりの形は外せる形ではない（替えた先が必ず残る）
+
+
+def test_mouth_skip_rejects_shapes_without_fallback_and_bad_types():
+    import lib, pytest
+    for bad in (["m1"], ["m2"], ["m4"], ["m5"], ["e1"], ["m3", "m2"], "m3", {"m3": True}, 3):
+        with pytest.raises(ValueError): lib.mouth_skip(bad)

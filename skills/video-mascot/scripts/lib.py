@@ -750,6 +750,19 @@ def choose_mouth(Lv, v):
     return "m1"
 
 
+MOUTH_FALLBACK = {"m7": "m1", "m3": "m2", "m6": "m1"}   # 無い形・使わない形の代わり（render.py の part_of）
+
+
+def mouth_skip(value):
+    """config.face.mouth_skip（使わない口の形の並び）を検めて集合で返す。無ければ空。
+    外せるのは代わりの形がある物だけ（m3 大開き → m2、m6 → m1、m7 → m1）。"""
+    if value is None: return frozenset()
+    if isinstance(value, str) or not isinstance(value, (list, tuple)): raise ValueError(f"face.mouth_skip は口の形の並び（例 [\"m3\"]）: {value!r}")
+    bad = [k for k in value if k not in MOUTH_FALLBACK]
+    if bad: raise ValueError(f"face.mouth_skip に外せない形: {bad}（外せるのは {sorted(MOUTH_FALLBACK)}。代わりの形がある物だけ）")
+    return frozenset(value)
+
+
 def smooth_mouth(mouth, R):
     """すぐ消える口の形を直前の形にする（新しいリストを返す）。R=1（30fps 以下）は前後と違う1コマだけ、
     R>1 は 30fps の1コマ（R コマ）以下しか続かない形。R は 30fps に対する倍率。"""
