@@ -183,3 +183,55 @@ def test_locate_finds_the_word_and_its_particle(tmp_path):
     first = 0.2 + 0.05 * sum(len(m["phs"]) for m in ra["moras"][:3])                           # こ・れ・を のあと
     assert math.isclose(b[0][0], first, abs_tol=1e-6) and math.isclose(b[0][1] - b[0][0], 0.10, abs_tol=1e-6)
     assert len(PF.locate(say, "組の", str(wav), heard)[0]) == 5 and PF.locate(say, "山", str(wav), heard) == []
+
+
+def _heard(ra, gaps=(), t=0.2):
+    """見本の音素を 0.05 秒ずつ並べた書き起こし。gaps = {モーラの番号: その後ろの無音（秒）}"""
+    gaps = dict(gaps); out = []
+    for k, m in enumerate(ra["moras"]):
+        for p in m["phs"]: out.append([p, round(t, 3), round(t + 0.05, 3)]); t += 0.05
+        t += gaps.get(k, 0.0)
+    return out, t
+
+
+def _silent(path, sec):
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR); w.writeframes(np.zeros(int(sec * SR), "<i2").tobytes())
+
+
+@ojt_needed
+def test_locate_stops_the_last_mora_at_the_end_of_speech(tmp_path):
+    """語が文の終わりにあって、あとに無音が続くとき、最後の拍をファイルの終わりまで延ばさない（Codex の指摘 #150。
+    延ばすと無音を測って「高さを測れない」になる。実際に「…いちばん高い組。」の行を、かすれ声と取り違えていた）。"""
+    import ojt
+    say = "これは組。"; ra = ojt.analyze(say); heard, t = _heard(ra); wav = tmp_path / "s.wav"; _silent(wav, t + 1.5)
+    b = PF.locate(say, "組", str(wav), heard)[0]
+    assert len(b) == 3 and math.isclose(b[2], t + PF.MARGIN, abs_tol=1e-6) and b[2] - b[1] < 0.2      # み は自分の音素の終わりまで。次の拍は無い
+
+
+@ojt_needed
+def test_locate_does_not_stretch_a_mora_over_a_pause(tmp_path):
+    """語のあとに間（読点・句点）があるとき、最後の拍を次の拍の頭まで延ばさず、間のあとの拍を「次の拍」にしない。"""
+    import ojt
+    say = "高い組。二を足す。"; ra = ojt.analyze(say); wa = ojt.analyze("組"); n = len(wa["moras"])
+    key = lambda m: tuple(p.lower() for p in m["phs"]); sp = [key(m) for m in ra["moras"]]; i = next(k for k in range(len(sp)) if sp[k:k + n] == [key(m) for m in wa["moras"]])
+    heard, t = _heard(ra, gaps={i + n - 1: 0.6}); wav = tmp_path / "s.wav"; _silent(wav, t + 0.3)
+    b = PF.locate(say, "組", str(wav), heard)[0]
+    assert len(b) == 3 and b[2] - b[1] < 0.2
+    heard2, t2 = _heard(ra); _silent(wav, t2 + 0.3)                                                      # 間が無ければ、次の拍まで続く
+    assert len(PF.locate(say, "組", str(wav), heard2)[0]) == 4
+
+
+@ojt_needed
+def test_locate_ends_the_last_mora_where_the_voice_stops(tmp_path):
+    """書き起こしの音素の終わりは、音の頭の近くで切れる（母音の終わりより早い）。最後の拍の終わりは、声が途切れる所にする。
+    実際の声では、の の母音が 7.37 秒まで続くのに、音素の終わりは 7.29 秒だった。"""
+    pytest.importorskip("parselmouth")
+    import ojt
+    say = "これは組。"; ra = ojt.analyze(say); heard, t = [], 0.2
+    for m in ra["moras"]:
+        for p in m["phs"]: heard.append([p, round(t, 3), round(t + 0.01, 3)]); t += 0.05      # 音素は 0.05 秒おき、終わりは頭の 0.01 秒あと
+    wav = tmp_path / "v.wav"; synth(wav, steps=((0.20, 0.0), (0.80, 200.0), (2.00, 0.0)))     # 声は 0.20〜0.80 秒。あとは無音
+    b = PF.locate(say, "組", str(wav), heard)[0]
+    assert len(b) == 3 and 0.76 < b[2] < 0.84                                                # 音素の終わり（0.66）でも、ファイルの終わり（2.0）でもない
+

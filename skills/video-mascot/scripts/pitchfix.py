@@ -30,7 +30,8 @@
     語の中で低高にしても、前の文節の終わりから見て頭が高い。このときは --hz で、頭を前の声の高さの近くに置く。
   - 尾高の名詞に「の」が付くと、下がらずに平らに続く（組の質＝く↑みのしつ）。「の」で下がったままだと、み まで直しても高低に聞こえた。
     語に「の」まで含めて、の も高く置く（--word 組の --hz "220 315 300"）。
-  - 文末でかすれて高さが測れない拍は直せない。
+  - 声が無い・かすれていて高さが測れない拍は直せない。ただし「測れない」は、まず拍の区切りを疑う（語のあとに間がある行で、
+    最後の拍を間のあとまで延ばして無音を測っていた事がある。今は声が途切れる所で切る）。
   声を加工するので、直した所は必ず聞いて確かめる（batch --compare が、元と直した後を並べた音を作る）。
 
 指定（batch）の JSON
@@ -54,6 +55,7 @@ PRE, POST, XF = 0.07, 0.14, 0.012  # 重ね戻す区間（語の前・後、秒�
 OCTAVE = 12.0                     # 判定: 次の拍が語の終わりの拍からこの半音より離れていたら、測り損ねとして捨てる
 GAP, HEADUP = 0.15, 3.0           # 判定: 語の前の間がこの秒より長いとき、語の頭が前の声よりこの半音を超えて高ければ知らせる
 FLOOR, CEIL = 75.0, 600.0
+MARGIN, PAUSE = 0.03, 0.15        # 拍の終わり: 声の無い拍で音素の終わりに足す余裕と、声が途切れてから次の拍までこの秒より空いていれば「間がある」とする
 
 
 def st(hz): return 12.0 * math.log2(hz)
@@ -102,8 +104,20 @@ def _med(ts, f0, a, b, lo=0.15, hi=0.85):
 
 
 # ---- 語の拍の時刻 ----
+def mora_ends(ra, heard):
+    """モーラごとに、そのモーラの音素が声の中で終わる時刻（並べられなかったモーラは None）。"""
+    import reading_check as R
+    rt = R.norm([(p, mi) for mi, m in enumerate(ra["moras"]) for p in m["phs"]]); hh = R.norm([(p, j) for j, (p, _, _) in enumerate(heard)]); end = {}
+    for i, j in R.align([p for p, _ in rt], [p for p, _ in hh]):
+        if i is None or j is None or rt[i][0] != hh[j][0]: continue
+        end[rt[i][1]] = max(end.get(rt[i][1], 0.0), float(heard[hh[j][1]][2]))
+    return [end.get(k) for k in range(len(ra["moras"]))]
+
+
 def locate(say, word, wav, heard=None):
-    """読ませた文の中の語を探し、語ごとに拍の境目の時刻を返す。→ [[語の各拍の頭..., 最後の拍の終わり, （あれば）次の拍の終わり], ...]"""
+    """読ませた文の中の語を探し、語ごとに拍の境目の時刻を返す。→ [[語の各拍の頭..., 最後の拍の終わり, （続いていれば）次の拍の終わり], ...]
+    拍の終わりは、次の拍の頭。ただし語のあとに間（読点・句点・文末の無音）があるときは、その拍の声が途切れる時刻で切る
+    （次の拍の頭やファイルの終わりまでを拍にすると、無音を測って「高さを測れない」になる）。間のあとの拍は「次の拍」に入れない。"""
     import ojt, accent_check as AC
     if not ojt.available(): raise SystemExit("ERROR: 読み手の見本（pyopenjtalk-plus）が無い。VS_ACCENT_CHECK=1 で setup.sh を流すか、--at で時刻を渡す")
     ra, wa = ojt.analyze(say), ojt.analyze(word)
@@ -114,14 +128,35 @@ def locate(say, word, wav, heard=None):
     if heard is None:
         import phonemes as P
         heard = P.hear([wav])[0]["phones"]
-    c = AC.mora_onsets(ra, heard)
-    with wave.open(wav) as w: dur = w.getnframes() / w.getframerate()
-    c = [t for t in c] + [dur, dur]
-    out = []
+    c = AC.mora_onsets(ra, heard); e = mora_ends(ra, heard); N = len(c)
+    x, sr, _ = read_wav(wav); dur = len(x) / sr
+    try: ts, f0 = track(x, sr)
+    except ImportError: ts, f0 = np.zeros(0), np.zeros(0)
+
+    def voiced_end(k, nx):
+        """拍 k の中で声が出始めてから、声が途切れる所まで（20 ms までの切れ目はつなぐ）。声が無ければ None。
+        書き起こしの音素の終わりは、音の頭の近くで切れる（母音の終わりより早い）ので、終わりは声の続き方で決める。"""
+        lim = min(c[k] + 0.3, dur if nx is None else nx); tv = ts[(ts >= c[k]) & (f0 > 0)]
+        if not len(tv) or tv[0] > lim: return None
+        end = tv[0]
+        for t in tv[1:]:
+            if t - end > 0.02: break
+            end = t
+        return float(end) + 0.015
+
+    def end_of(k):
+        """拍 k の終わりと、次の拍へ続いているか。"""
+        nx = c[k + 1] if k + 1 < N and c[k + 1] is not None else None
+        own = voiced_end(k, nx)
+        if own is None and e[k] is not None and e[k] > c[k]: own = e[k] + MARGIN         # 声の無い拍（無声化）は、音素の終わりに少し足す
+        if nx is not None and (own is None or nx <= own + PAUSE): return nx, True         # 次の拍が続く（無声の子音ぶんの切れ目は「続く」に入れる）
+        if own is not None: return min(own, dur if nx is None else nx), False              # 間がある・文の終わり
+        return min(c[k] + 0.3, dur if nx is None else nx), False                           # 終わりが分からない: 長くても 0.3 秒
+    out, n = [], len(wp)
     for i in hits:
-        b = c[i:i + len(wp) + 2]
-        if any(t is None for t in b[:len(wp) + 1]): continue
-        b = [float(t) for t in b if t is not None]
+        if any(c[k] is None for k in range(i, i + n)): continue
+        b = [float(c[k]) for k in range(i, i + n)]; last, joined = end_of(i + n - 1); b.append(float(last))
+        if joined and i + n < N: b.append(float(end_of(i + n)[0]))
         for k in range(1, len(b)): b[k] = max(b[k], b[k - 1])
         out.append(b)
     return out
