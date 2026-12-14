@@ -1,0 +1,144 @@
+"""vm pitchfix（声の中の 1 語の高低を、あとから直す）。高さの関数と判定は純関数で、PSOLA は合成した声で確かめる。"""
+import json, math, os, sys, wave
+
+import numpy as np
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "skills", "video-mascot", "scripts"))
+sys.path.insert(0, os.path.join(HERE, "..", "skills", "video-scene", "scripts"))
+import pitchfix as PF  # noqa: E402
+
+SR = 24000
+STEPS = ((0.30, 200.0), (0.45, 260.0), (0.60, 200.0), (1.00, 160.0))     # この時刻まで、この高さ。0.30〜0.45 と 0.45〜0.60 が語の 2 拍（今は 高低）
+
+
+def synth(path, steps=STEPS, sr=SR):
+    """高さの決まった、声に似た音（倍音 12 本）を 16 ビットの wav に書く。→ 書いた標本"""
+    n = int(steps[-1][0] * sr); t = np.arange(n) / sr; f0 = np.zeros(n); a = 0.0
+    for b, hz in steps: f0[(t >= a) & (t < b)] = hz; a = b
+    ph = 2 * np.pi * np.cumsum(f0) / sr; x = sum(np.sin(k * ph) / k for k in range(1, 13)) * 0.18
+    pcm = np.clip(np.round(x * 32768), -32768, 32767).astype("<i2")
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr); w.writeframes(pcm.tobytes())
+    return pcm
+
+
+def pcm_of(path):
+    with wave.open(str(path)) as w: return np.frombuffer(w.readframes(w.getnframes()), "<i2")
+
+
+def med(path, a, b):
+    x, sr, _ = PF.read_wav(str(path)); ts, f0 = PF.track(x, sr); return PF._med(ts, f0, a, b)
+
+
+def test_targets_swap_levels_and_widen_small_gaps():
+    lo, hi = PF.targets([229.0, 181.0], "LH")
+    assert lo < hi and math.isclose(lo * hi, 229.0 * 181.0, rel_tol=1e-9) and math.isclose(hi / lo, 229.0 / 181.0, rel_tol=1e-9)
+    lo, hi = PF.targets([200.0, 191.0], "LH")                            # 今の差が小さいときは、比 1.22 まで広げる
+    assert math.isclose(hi / lo, 1.22, rel_tol=1e-9)
+    t3 = PF.targets([300.0, 300.0, 300.0], "LHH"); assert t3[0] < t3[1] == t3[2]
+    with pytest.raises(ValueError): PF.targets([200.0, 200.0], "LHH")
+
+
+def test_contour_set_holds_the_last_mora_and_falls_in_the_next():
+    """set: 終わりの拍は終わりまで高いまま。下がるのは次の拍に入ってから（80 ms で元の高さへ戻る）。"""
+    f = PF.contour([1.00, 1.10, 1.20], [200.0, 300.0], [300.0, 200.0])
+    assert f(0.90, 250.0) == 250.0                                       # 語の前は元のまま
+    assert math.isclose(f(1.05, 300.0), 200.0)                           # 1 拍目は低く
+    assert math.isclose(f(1.15, 200.0), 300.0)                           # 2 拍目は高く
+    assert math.isclose(f(1.19, 200.0), 300.0)                           # 拍の終わりまで高い
+    assert math.isclose(f(1.24, 150.0), 225.0)                           # 次の拍の頭 80 ms の真ん中
+    assert f(1.30, 150.0) == 150.0                                       # そのあとは元のまま
+    assert f(1.15, 170.0) > 300.0 * (1 - PF.CLIP) - 1e-9                 # 拍の中の元の下がりは、6% までしか残さない
+
+
+def test_contour_scale_keeps_the_fall_inside_a_mora():
+    """scale: 倍率を掛けるだけなので、拍の中で下がっていれば下がったまま（これで直らない行があった）。"""
+    f = PF.contour([1.00, 1.10, 1.20], [200.0, 300.0], [300.0, 200.0], mode="scale")
+    assert f(1.17, 160.0) < f(1.14, 200.0) * 0.85
+
+
+def test_fix_changes_only_the_word(tmp_path):
+    pytest.importorskip("parselmouth")
+    src, dst = tmp_path / "in.wav", tmp_path / "out.wav"; before = synth(src)
+    assert PF.main(["fix", str(src), str(dst), "--at", "0.30 0.45 0.60", "--pat", "LH"]) == 0
+    after = pcm_of(dst); assert len(after) == len(before)
+    a, b = int((0.30 - PF.PRE) * SR), int((0.60 + PF.POST) * SR)
+    assert np.array_equal(after[:a], before[:a]) and np.array_equal(after[b:], before[b:])     # 語の前後は 1 標本も変わらない
+    assert not np.array_equal(after[a:b], before[a:b])
+    m1, m2 = med(dst, 0.30, 0.45), med(dst, 0.45, 0.60)
+    assert 12 * math.log2(m2 / m1) > 2.0                                 # 高低 → 低高
+    assert abs(med(dst, 0.70, 0.95) - 160.0) < 3.0                       # 後ろの声の高さはそのまま
+
+
+def test_fix_with_hz_puts_the_levels_where_asked(tmp_path):
+    pytest.importorskip("parselmouth")
+    src, dst = tmp_path / "in.wav", tmp_path / "out.wav"; synth(src)
+    assert PF.main(["fix", str(src), str(dst), "--at", "0.30 0.45 0.60", "--hz", "170 250"]) == 0
+    assert abs(med(dst, 0.30, 0.45) - 170.0) < 8.0 and abs(med(dst, 0.45, 0.60) - 250.0) < 10.0
+
+
+def test_unmeasurable_mora_is_refused(tmp_path):
+    pytest.importorskip("parselmouth")
+    src = tmp_path / "in.wav"; synth(src, steps=((0.30, 200.0), (0.45, 260.0), (0.60, 0.0), (1.00, 160.0)))   # 2 拍目に声が無い
+    with pytest.raises(SystemExit) as e: PF.main(["fix", str(src), str(tmp_path / "out.wav"), "--at", "0.30 0.45 0.60", "--pat", "LH"])
+    assert "測れない" in str(e.value) and not (tmp_path / "out.wav").exists()
+
+
+def test_batch_writes_outputs_report_and_compare(tmp_path):
+    pytest.importorskip("parselmouth")
+    synth(tmp_path / "a.wav"); synth(tmp_path / "b.wav", steps=((0.30, 200.0), (0.45, 260.0), (0.60, 0.0), (1.00, 160.0)))
+    spec = {"out": "fixed", "items": [{"in": "a.wav", "at": [0.30, 0.45, 0.60, 0.75], "pat": "LH", "next": "L"}, {"in": "b.wav", "at": [0.30, 0.45, 0.60], "pat": "LH"}]}
+    (tmp_path / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+    assert PF.main(["batch", str(tmp_path / "spec.json"), "--compare", str(tmp_path / "cmp.wav")]) == 1       # 直せない項目があれば 1
+    rep = json.loads((tmp_path / "fixed" / "report.json").read_text(encoding="utf-8"))
+    assert rep[0]["error"] is None and rep[0]["fixed"][0]["judge_after"] == [] and "測れない" in rep[1]["error"]
+    assert (tmp_path / "fixed" / "a.wav").exists() and not (tmp_path / "fixed" / "b.wav").exists() and (tmp_path / "cmp.wav").exists()
+
+
+def test_judge_agrees_with_what_was_heard():
+    """2026-12-14 にユーザーが聞いた 26 本（「組」の元の声と、直した声）の形で、判定が耳と合うこと。
+    この 26 本を見ながら判定を決めたので、ほかの語・ほかの声での成績ではない（下の 2 本が、決めた理由）。"""
+    items = json.load(open(os.path.join(HERE, "fixtures", "pitchfix_kumi_20261214.json"), encoding="utf-8"))["items"]
+    assert len(items) == 26
+    bad = [(it["line"], it["take"]) for it in items if bool(PF.judge(it["shape"], it["pat"], it["next"])) != (it["ear"] == "NG")]
+    assert bad == []
+
+
+def _sh(word, late, nxt=None, head=None, prev=None, gap=None):
+    rows = [{"hz": head if k == 0 and head else [v, v, v], "late": v, "early": v} for k, v in enumerate(late)]
+    if nxt: rows.append({"hz": [nxt[0], nxt[0], nxt[1]], "late": nxt[1], "early": nxt[0]})
+    return {"word": word, "moras": rows, "peak": None, "prev": prev, "gap": gap}
+
+
+def test_judge_reads_the_next_mora_early_and_drops_octave_jumps():
+    assert PF.judge(_sh(2, [182.0, 208.0], nxt=(138.0, 210.0)), "LH", "L") == []        # 助詞の終わりで上がっても（読点の前）、頭で下がっていれば良い
+    assert PF.judge(_sh(2, [152.0, 171.0], nxt=(586.0, 586.0)), "LH", "L") == []        # 文末のかすれ声（1 オクターブ以上の飛び）は見ない
+    assert PF.judge(_sh(2, [182.0, 208.0], nxt=(205.0, 205.0)), "LH", "L") != []        # 助詞で下がらない
+
+
+def test_judge_head_against_the_voice_before_a_pause():
+    """語の中で低高でも、間のあとの頭が前の声よりずっと高ければ知らせる（「これを、組の質という」）。間が無ければ言わない。"""
+    hi = dict(head=[303.0, 316.0, 354.0], prev=216.0)
+    assert any("前の声より高い" in w for w in PF.judge(_sh(2, [317.0, 370.0], gap=0.38, **hi), "LH"))
+    assert PF.judge(_sh(2, [317.0, 370.0], gap=0.08, **hi), "LH") == []
+    assert PF.judge(_sh(2, [224.0, 307.0], head=[215.0, 223.0, 271.0], prev=216.0, gap=0.38), "LH") == []
+
+
+ojt_needed = pytest.mark.skipif(not __import__("ojt").available(), reason="pyopenjtalk-plus が無い")
+
+
+@ojt_needed
+def test_locate_finds_the_word_and_its_particle(tmp_path):
+    import ojt
+    say = "これを、組の質という。"; ra = ojt.analyze(say); heard, t = [], 0.2
+    for m in ra["moras"]:
+        for p in m["phs"]: heard.append([p, round(t, 3), round(t + 0.05, 3)]); t += 0.05
+    wav = tmp_path / "s.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR); w.writeframes(np.zeros(int((t + 0.3) * SR), "<i2").tobytes())
+    b = PF.locate(say, "組", str(wav), heard); assert len(b) == 1 and len(b[0]) == 4            # く・み の頭、み の終わり、次の拍（の）の終わり
+    first = 0.2 + 0.05 * sum(len(m["phs"]) for m in ra["moras"][:3])                           # こ・れ・を のあと
+    assert math.isclose(b[0][0], first, abs_tol=1e-6) and math.isclose(b[0][1] - b[0][0], 0.10, abs_tol=1e-6)
+    assert len(PF.locate(say, "組の", str(wav), heard)[0]) == 5 and PF.locate(say, "山", str(wav), heard) == []
