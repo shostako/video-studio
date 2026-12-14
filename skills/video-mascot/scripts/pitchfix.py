@@ -38,6 +38,8 @@
      {"in": "voice/l34.wav", "say": "これを、組の質という。", "word": "組の", "hz": [220, 315, 300]},
      {"in": "voice/l37.wav", "say": "…いちばん高い組は、…", "word": "組", "pat": "LH", "next": "L"}]}
   in と out は、指定の JSON のあるフォルダから見た場所。出力は out/<in のファイル名>。report.json に、直す前後の高さと判定を残す。
+  同じ in に項目がいくつあってもよい（1 行の中の別の語）。直しは積み重ねて、入力ごとに 1 回書く。形・判定・聞き比べは、全部の直しが入った声で作る。
+  聞き比べは、最初の項目と標本化周波数が同じ声だけを並べる（違う声は入れず、report.json に "compare": false と書く）。
 """
 import argparse, json, math, os, sys, wave
 
@@ -267,29 +269,43 @@ def cmd_fix(a):
 
 
 def cmd_batch(a):
+    """指定の JSON の項目を順に直す。同じ入力に項目がいくつあっても、直しを積み重ねて、入力ごとに 1 回だけ書く。
+    形・判定・聞き比べは、全部の直しが入った声で作る（項目ごとに元の声から作り直すと、後の項目が前の直しを消す）。"""
     spec = json.load(open(a.spec, encoding="utf-8")); root = os.path.dirname(os.path.abspath(a.spec))
-    outd = os.path.join(root, a.out or spec.get("out", "pitchfix_out")); report, clips, sr0 = [], [], None
+    outd = os.path.join(root, a.out or spec.get("out", "pitchfix_out")); report, state = [], {}
     for it in spec["items"]:
-        src = os.path.join(root, it["in"]); dst = os.path.join(outd, os.path.basename(it["in"])); x, sr, pcm = read_wav(src)
-        if it.get("at"): bs = [[float(v) for v in it["at"]]]
-        else: bs = locate(it["say"], it["word"], src, json.load(open(os.path.join(root, it["phones"]), encoding="utf-8")) if it.get("phones") else None)
-        row = {"in": it["in"], "word": it.get("word"), "fixed": [], "error": None}
+        src = os.path.abspath(os.path.join(root, it["in"])); dst = os.path.join(outd, os.path.basename(it["in"]))
+        row = {"in": it["in"], "word": it.get("word"), "fixed": [], "error": None}; report.append(row)
         try:
+            if src not in state:
+                if any(s["dst"] == dst for s in state.values()): raise ValueError(f"出力のファイル名が、ほかの入力と重なる: {os.path.basename(dst)}")
+                x, sr, pcm = read_wav(src); state[src] = {"x": x, "y": x, "sr": sr, "pcm": pcm, "regs": [], "dst": dst}
+            s = state[src]
+            if it.get("at"): bs = [[float(v) for v in it["at"]]]
+            else: bs = locate(it["say"], it["word"], src, json.load(open(os.path.join(root, it["phones"]), encoding="utf-8")) if it.get("phones") else None)
             if not bs: raise ValueError("文の中に語が見つからない")
             pat, hz = it.get("pat"), it.get("hz"); n = len(hz) if hz else len(pat)
-            y, regs, rep = _fix_one(x, sr, bs, pat, hz, it.get("mode", "set"), it.get("ratio", 1.22), it.get("nth"))
-            write_wav(dst, y, sr, pcm, regs)
-            for r in rep:
-                b = r["at"]; want = pat or "".join("H" if v >= max(hz) * 0.9 else "L" for v in hz)
-                r["shape_before"] = describe(shape(x, sr, b, n)); r["shape_after"] = describe(shape(y, sr, b, n)); r["judge_after"] = judge(shape(y, sr, b, n), want, it.get("next"))
-                t0, t1 = max(0.0, r["region"][0] - 1.3), min(len(x) / sr, r["region"][1] + 0.9)
-                clips += [x[int(t0 * sr):int(t1 * sr)], y[int(t0 * sr):int(t1 * sr)]]; sr0 = sr0 or sr
-                if sr != sr0: raise ValueError("標本化周波数がそろっていない（聞き比べを作れない）")
-            row["fixed"] = rep
-        except ValueError as e:
-            row["error"] = str(e)
-        report.append(row)
-        print(f"{it['in']}: " + (row["error"] or "、".join(f"{r['before']}→{r['target']}" + ("（判定: " + "、".join(r["judge_after"]) + "）" if r["judge_after"] else "") for r in row["fixed"])))
+            y, regs, rep = _fix_one(s["y"], s["sr"], bs, pat, hz, it.get("mode", "set"), it.get("ratio", 1.22), it.get("nth"))
+            s["y"] = y; s["regs"] += regs; want = pat or "".join("H" if v >= max(hz) * 0.9 else "L" for v in hz)
+            row["fixed"] = rep; row["_"] = (src, n, want, it.get("next"))
+        except (ValueError, SystemExit) as e:
+            row["error"] = str(e).replace("ERROR: ", "")
+    for s in state.values():
+        if s["regs"]: write_wav(s["dst"], s["y"], s["sr"], s["pcm"], s["regs"])
+    clips, sr0 = [], None
+    for row in report:
+        if "_" not in row: print(f"{row['in']}: {row['error']}"); continue
+        src, n, want, nxt = row.pop("_"); s = state[src]; sr = s["sr"]
+        if a.compare and sr0 is None: sr0 = sr
+        for r in row["fixed"]:
+            b = r["at"]; after = shape(s["y"], sr, b, n)
+            r["shape_before"] = describe(shape(s["x"], sr, b, n)); r["shape_after"] = describe(after); r["judge_after"] = judge(after, want, nxt)
+            if a.compare and sr == sr0:
+                t0, t1 = max(0.0, r["region"][0] - 1.3), min(len(s["x"]) / sr, r["region"][1] + 0.9)
+                clips += [s["x"][int(t0 * sr):int(t1 * sr)], s["y"][int(t0 * sr):int(t1 * sr)]]
+        if a.compare and sr != sr0: row["compare"] = False        # 標本化周波数が違う声は、聞き比べに入れない（そのまま並べると速さと高さが変わる）。直した声は書いてある
+        print(f"{row['in']}: " + "、".join(f"{r['before']}→{r['target']}" + ("（判定: " + "、".join(r["judge_after"]) + "）" if r["judge_after"] else "") for r in row["fixed"])
+              + ("　※ 標本化周波数が違うので、聞き比べには入れていない" if row.get("compare") is False else ""))
     os.makedirs(outd, exist_ok=True); json.dump(report, open(os.path.join(outd, "report.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     if a.compare and clips:
         sil, parts = np.zeros(int(0.45 * sr0)), []

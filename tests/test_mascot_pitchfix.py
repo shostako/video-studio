@@ -97,6 +97,47 @@ def test_batch_writes_outputs_report_and_compare(tmp_path):
     assert (tmp_path / "fixed" / "a.wav").exists() and not (tmp_path / "fixed" / "b.wav").exists() and (tmp_path / "cmp.wav").exists()
 
 
+TWO = ((0.30, 200.0), (0.45, 260.0), (0.60, 200.0), (0.90, 160.0), (1.05, 260.0), (1.20, 200.0), (1.60, 160.0))     # 語が 2 つ（0.30〜0.60 と 0.90〜1.20）
+
+
+def test_batch_keeps_every_fix_on_the_same_input(tmp_path):
+    """同じ声に項目が 2 つあるとき、後の項目が前の直しを消さない（項目ごとに元の声から作り直すと消える。Codex の指摘 #150）。"""
+    pytest.importorskip("parselmouth")
+    synth(tmp_path / "a.wav", steps=TWO)
+    spec = {"out": "fixed", "items": [{"in": "a.wav", "at": [0.30, 0.45, 0.60], "pat": "LH"}, {"in": "a.wav", "at": [0.90, 1.05, 1.20], "pat": "LH"}]}
+    (tmp_path / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+    assert PF.main(["batch", str(tmp_path / "spec.json"), "--compare", str(tmp_path / "cmp.wav")]) == 0
+    out = tmp_path / "fixed" / "a.wav"
+    assert med(out, 0.45, 0.60) > med(out, 0.30, 0.45) * 1.1 and med(out, 1.05, 1.20) > med(out, 0.90, 1.05) * 1.1      # 2 つとも低高になっている
+    rep = json.loads((tmp_path / "fixed" / "report.json").read_text(encoding="utf-8")); assert [len(r["fixed"]) for r in rep] == [1, 1]
+    before = pcm_of(tmp_path / "a.wav"); after = pcm_of(out); a0, b1 = int((0.30 - PF.PRE) * SR), int((1.20 + PF.POST) * SR)
+    mid0, mid1 = int((0.60 + PF.POST) * SR), int((0.90 - PF.PRE) * SR)
+    assert np.array_equal(after[:a0], before[:a0]) and np.array_equal(after[mid0:mid1], before[mid0:mid1]) and np.array_equal(after[b1:], before[b1:])
+
+
+def test_batch_refuses_two_inputs_with_the_same_output_name(tmp_path):
+    pytest.importorskip("parselmouth")
+    (tmp_path / "p").mkdir(); (tmp_path / "q").mkdir(); synth(tmp_path / "p" / "x.wav"); synth(tmp_path / "q" / "x.wav")
+    spec = {"out": "fixed", "items": [{"in": "p/x.wav", "at": [0.30, 0.45, 0.60], "pat": "LH"}, {"in": "q/x.wav", "at": [0.30, 0.45, 0.60], "pat": "LH"}]}
+    (tmp_path / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+    assert PF.main(["batch", str(tmp_path / "spec.json")]) == 1
+    rep = json.loads((tmp_path / "fixed" / "report.json").read_text(encoding="utf-8")); assert rep[0]["error"] is None and "重なる" in rep[1]["error"]
+
+
+def test_batch_with_mixed_sample_rates(tmp_path):
+    """標本化周波数の違う声が混ざっても、直しは成功として書く。聞き比べには、最初の項目と同じ周波数の声だけを並べる（Codex の指摘 #150）。"""
+    pytest.importorskip("parselmouth")
+    synth(tmp_path / "a.wav"); synth(tmp_path / "b.wav", sr=16000)
+    spec = {"out": "fixed", "items": [{"in": "a.wav", "at": [0.30, 0.45, 0.60], "pat": "LH"}, {"in": "b.wav", "at": [0.30, 0.45, 0.60], "pat": "LH"}]}
+    (tmp_path / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+    assert PF.main(["batch", str(tmp_path / "spec.json")]) == 0 and (tmp_path / "fixed" / "b.wav").exists()                # 聞き比べを作らないなら、何も言わない
+    assert PF.main(["batch", str(tmp_path / "spec.json"), "--compare", str(tmp_path / "cmp.wav")]) == 0
+    rep = json.loads((tmp_path / "fixed" / "report.json").read_text(encoding="utf-8"))
+    assert rep[0]["error"] is None and rep[1]["error"] is None and "compare" not in rep[0] and rep[1]["compare"] is False
+    with wave.open(str(tmp_path / "cmp.wav")) as w: sr, n = w.getframerate(), w.getnframes()
+    assert sr == SR and n < int(SR * 2 * (1.0 + 0.45) + SR * 0.45 + SR)                                                     # 1 項目ぶん（元と直した後）だけ
+
+
 def test_judge_agrees_with_what_was_heard():
     """2026-12-14 にユーザーが聞いた 26 本（「組」の元の声と、直した声）の形で、判定が耳と合うこと。
     この 26 本を見ながら判定を決めたので、ほかの語・ほかの声での成績ではない（下の 2 本が、決めた理由）。"""
