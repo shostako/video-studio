@@ -235,3 +235,16 @@ def test_locate_ends_the_last_mora_where_the_voice_stops(tmp_path):
     b = PF.locate(say, "組", str(wav), heard)[0]
     assert len(b) == 3 and 0.76 < b[2] < 0.84                                                # 音素の終わり（0.66）でも、ファイルの終わり（2.0）でもない
 
+
+
+@ojt_needed
+def test_target_count_must_match_the_word(tmp_path):
+    """型の数が語の拍の数と違うと、次の助詞まで書き替える（多い）か、語の後ろの拍を直し残す（少ない）。直す前に止める。"""
+    for pat, hz in (("LHH", None), ("L", None), (None, [200, 300, 300])):
+        with pytest.raises(ValueError, match="拍の数"): PF._check_len("組", pat, hz)
+    PF._check_len("組", "LH", None); PF._check_len("組の", None, [220, 315, 300])      # 次の拍まで直すときは、語に含める
+    spec = tmp_path / "s.json"; _silent(tmp_path / "a.wav", 1.0)
+    spec.write_text(json.dumps({"items": [{"in": "a.wav", "say": "これは組だ。", "word": "組", "pat": "LHH"}]}, ensure_ascii=False), encoding="utf-8")
+    ns = type("A", (), {"spec": str(spec), "out": "o", "compare": None})()
+    PF.cmd_batch(ns); rep = json.load(open(tmp_path / "o" / "report.json", encoding="utf-8"))
+    assert "拍の数" in rep[0]["error"] and not rep[0]["fixed"] and not (tmp_path / "o" / "a.wav").exists()

@@ -265,11 +265,22 @@ def describe(sh, names=None):
 
 
 # ---- コマンド ----
+def _check_len(word, pat, hz):
+    """型（か高さ）の数が、語の拍の数と同じかを確かめる。違うと、次の助詞まで書き替えたり、語の後ろの拍を直し残したりする。
+    次の拍まで直すときは、語にその拍まで含める（組の → LHH）。--at で時刻を渡したときは語が無いので確かめない。"""
+    import ojt
+    n = len(hz) if hz else len(pat or ""); m = len(ojt.analyze(word)["moras"])
+    if n != m: raise ValueError(f"型の数（{n}）が、語「{word}」の拍の数（{m}）と違う。次の拍まで直すなら、語にその拍まで含める")
+
+
 def _bounds(a, wav):
     if a.at:
         return [[float(v) for v in a.at.split()]]
     if not (a.say and a.word): raise SystemExit("ERROR: --say と --word（か --at）が要る")
     heard = json.load(open(a.phones, encoding="utf-8")) if a.phones else None
+    if a.pat or getattr(a, "hz", None):
+        try: _check_len(a.word, a.pat, a.hz.split() if getattr(a, "hz", None) else None)
+        except ValueError as e: raise SystemExit(f"ERROR: {e}")
     bs = locate(a.say, a.word, wav, heard)
     if not bs: raise SystemExit(f"ERROR: 文の中に語が見つからない: {a.word}")
     return bs
@@ -317,7 +328,7 @@ def cmd_batch(a):
                 x, sr, pcm = read_wav(src); state[src] = {"x": x, "y": x, "sr": sr, "pcm": pcm, "regs": [], "dst": dst}
             s = state[src]
             if it.get("at"): bs = [[float(v) for v in it["at"]]]
-            else: bs = locate(it["say"], it["word"], src, json.load(open(os.path.join(root, it["phones"]), encoding="utf-8")) if it.get("phones") else None)
+            else: _check_len(it["word"], it.get("pat"), it.get("hz")); bs = locate(it["say"], it["word"], src, json.load(open(os.path.join(root, it["phones"]), encoding="utf-8")) if it.get("phones") else None)
             if not bs: raise ValueError("文の中に語が見つからない")
             pat, hz = it.get("pat"), it.get("hz"); n = len(hz) if hz else len(pat)
             y, regs, rep = _fix_one(s["y"], s["sr"], bs, pat, hz, it.get("mode", "set"), it.get("ratio", 1.22), it.get("nth"))
